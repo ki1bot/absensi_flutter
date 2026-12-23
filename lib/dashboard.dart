@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'academic.dart';
 import 'attendance.dart';
 import 'office.dart';
 import 'store.dart';
@@ -19,9 +20,10 @@ class Home extends StatefulWidget {
 }
 
 class _Home extends State<Home> with Task<Home> {
-  final scaffoldKey = GlobalKey<ScaffoldState>();
+  int index = 0;
 
   String schoolName = 'Sekolah';
+
   DateTime? date;
 
   int? totalStudents;
@@ -76,48 +78,46 @@ class _Home extends State<Home> with Task<Home> {
       schoolName = school['name'] as String;
     });
 
-    if (!admin && !officer) return;
+    if (guardian) return;
 
     final day = await s.today();
+
     final session = (await s.day(day).get(server)).data();
 
-    if (!admin) {
-      if (mounted) {
-        setState(() {
-          date = day;
-          sessionOpen = session?['open'] == true;
-        });
-      }
+    if (admin) {
+      final pupils = await s.pages(s.students.where('active', isEqualTo: true));
 
-      return;
+      final entries = (await s.pages(s.day(day).collection('entries')))
+          .map((d) => d.data())
+          .toList();
+
+      entries.sort(
+        (a, b) => (b['at'] as Timestamp).compareTo(a['at'] as Timestamp),
+      );
+
+      final ids = entries.map((e) => e['nis']).toSet();
+
+      if (!mounted) return;
+
+      setState(() {
+        totalStudents = pupils.length;
+
+        recorded = entries.length;
+
+        late = entries.where((e) => !timely(e['at'], e['cut'])).length;
+
+        pending = pupils.where((p) => !ids.contains(p.id)).length;
+
+        recent = entries.take(5).toList();
+      });
     }
 
-    final pupils = await s.pages(s.students.where('active', isEqualTo: true));
-
-    final entries = (await s.pages(s.day(day).collection('entries')))
-        .map((d) => d.data())
-        .toList();
-
-    entries.sort(
-      (a, b) => (b['at'] as Timestamp).compareTo(a['at'] as Timestamp),
-    );
-
-    final ids = entries.map((e) => e['nis']).toSet();
-
-    if (!mounted) return;
-
-    setState(() {
-      date = day;
-      sessionOpen = session?['open'] == true;
-      totalStudents = pupils.length;
-      recorded = entries.length;
-
-      late = entries.where((e) => !timely(e['at'], e['cut'])).length;
-
-      pending = pupils.where((p) => !ids.contains(p.id)).length;
-
-      recent = entries.take(5).toList();
-    });
+    if (mounted) {
+      setState(() {
+        date = day;
+        sessionOpen = session?['open'] == true;
+      });
+    }
   }
 
   Future<void> visit(Widget page) async {
@@ -134,118 +134,44 @@ class _Home extends State<Home> with Task<Home> {
 
     if (data == null || !mounted) return;
 
-    final value = await ask(
+    final v = await ask(
       context,
-      'Jam masuk untuk sesi baru',
+      'Jam masuk sesi baru',
       ['Jam masuk (HH:MM)'],
       initial: [minuteLabel(data['minutes'] as int)],
     );
 
-    if (value == null) return;
+    if (v == null) return;
 
-    await s.root.update({'minutes': minutes(value.first)});
+    await s.root.update({'minutes': minutes(v.first)});
 
-    if (!mounted) return;
-
-    message = 'Jam masuk untuk sesi baru disimpan.';
+    message = 'Jam masuk disimpan.';
 
     await load();
   }
 
-  Future<void> closeSession() async {
-    final value = await ask(context, 'Tutup sesi absensi hari ini?', []);
+  Future<void> changeSession() async {
+    final open = sessionOpen != true;
 
-    if (value == null) return;
+    if (!open) {
+      final ok = await ask(context, 'Tutup sesi masuk hari ini?', []);
 
-    await s.session(false);
-    await load();
-  }
-
-  void openMenu(Future<void> Function() work) {
-    if (scaffoldKey.currentState?.isDrawerOpen == true) {
-      scaffoldKey.currentState!.closeDrawer();
+      if (ok == null) return;
     }
 
-    run(work);
+    await s.session(open);
+    await load();
   }
-
-  Widget menu(IconData icon, String label, Future<void> Function() work) =>
-      ListTile(
-        minLeadingWidth: 24,
-        leading: Icon(icon, size: 21),
-        title: Text(label),
-        enabled: !busy,
-        onTap: busy ? null : () => openMenu(work),
-      );
-
-  Widget navigation() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      const SizedBox(height: 12),
-
-      ListTile(
-        leading: const Icon(Icons.dashboard_outlined, size: 21),
-        title: const Text('Ringkasan'),
-        selected: true,
-        selectedTileColor: const Color(0xffe8f0eb),
-        selectedColor: brandColor,
-        onTap: busy ? null : () => openMenu(load),
-      ),
-
-      if (admin) ...[
-        menu(
-          Icons.groups_outlined,
-          'Data siswa',
-          () => visit(Office(s, 'Siswa')),
-        ),
-
-        menu(
-          Icons.manage_accounts_outlined,
-          'Petugas dan wali',
-          () => visit(Office(s, 'Akses')),
-        ),
-
-        menu(
-          Icons.receipt_long_outlined,
-          'Rekap absensi',
-          () => visit(Report(s)),
-        ),
-
-        menu(Icons.schedule_outlined, 'Jam masuk', editSchedule),
-      ],
-
-      if (admin || officer)
-        menu(
-          Icons.qr_code_scanner,
-          'Pindai QR masuk',
-          () => visit(Gate(s, schoolName)),
-        ),
-
-      if (guardian)
-        menu(
-          Icons.family_restroom_outlined,
-          'Anak saya',
-          () => visit(Family(s)),
-        ),
-
-      const SizedBox(height: 16),
-      const Divider(),
-
-      menu(Icons.swap_horiz, 'Ganti sekolah', widget.changeSchool),
-
-      menu(Icons.logout, 'Keluar', FirebaseAuth.instance.signOut),
-    ],
-  );
 
   Widget metric(String title, int? value) => Expanded(
     child: Padding(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(title, style: Theme.of(context).textTheme.bodySmall),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
 
           Text(
             value == null ? '—' : '$value',
@@ -257,7 +183,7 @@ class _Home extends State<Home> with Task<Home> {
     ),
   );
 
-  Widget metrics(bool wide) => Panel(
+  Widget stats() => Panel(
     padding: 0,
     child: Column(
       children: [
@@ -265,238 +191,278 @@ class _Home extends State<Home> with Task<Home> {
           children: [
             metric('Siswa aktif', totalStudents),
             metric('Masuk tercatat', recorded),
-
-            if (wide) ...[
-              metric('Terlambat', late),
-
-              metric('Siswa aktif belum tercatat', pending),
-            ],
           ],
         ),
 
-        if (!wide) ...[
-          const Divider(),
+        const Divider(),
 
-          Row(
-            children: [
-              metric('Terlambat', late),
-
-              metric('Siswa aktif belum tercatat', pending),
-            ],
-          ),
-        ],
+        Row(
+          children: [
+            metric('Terlambat', late),
+            metric('Aktif belum masuk', pending),
+          ],
+        ),
       ],
     ),
   );
 
-  Widget sessionPanel() => Panel(
+  Widget session() => Panel(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Sesi absensi masuk',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-
-            Icon(
-              sessionOpen == true
-                  ? Icons.check_circle_outline
-                  : Icons.info_outline,
-              color: sessionOpen == true ? brandColor : Colors.grey,
-            ),
-          ],
-        ),
+        Text('Absensi masuk', style: Theme.of(context).textTheme.titleMedium),
 
         const SizedBox(height: 8),
 
         Text(
           sessionOpen == null
-              ? 'Belum terkonfirmasi dari server'
+              ? 'Menunggu konfirmasi server'
               : sessionOpen!
               ? 'Sesi terbuka'
-              : 'Sesi tidak terbuka',
+              : 'Sesi tertutup',
         ),
 
         const SizedBox(height: 16),
 
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            if (admin && sessionOpen != null)
-              OutlinedButton(
-                onPressed: busy
-                    ? null
-                    : () => run(
-                        sessionOpen!
-                            ? closeSession
-                            : () async {
-                                await s.session(true);
-                                await load();
-                              },
-                      ),
-                child: Text(sessionOpen! ? 'Tutup sesi' : 'Buka sesi'),
-              ),
-
-            FilledButton.icon(
-              onPressed: busy || sessionOpen != true
-                  ? null
-                  : () => run(() => visit(Gate(s, schoolName))),
-              icon: const Icon(Icons.qr_code_scanner),
-              label: const Text('Pindai QR masuk'),
-            ),
-          ],
+        FilledButton.icon(
+          onPressed: busy || sessionOpen != true
+              ? null
+              : () => run(() => visit(Gate(s, schoolName))),
+          icon: const Icon(Icons.qr_code_scanner),
+          label: const Text('Pindai QR'),
         ),
+
+        if (admin && sessionOpen != null) ...[
+          const SizedBox(height: 8),
+
+          action(sessionOpen! ? 'Tutup sesi' : 'Buka sesi', changeSession),
+        ],
       ],
     ),
   );
 
-  Widget activity() => Panel(
-    padding: 0,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            'Aktivitas masuk terbaru',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-        ),
+  Widget tile(IconData icon, String text, Future<void> Function() work) =>
+      ListTile(
+        leading: Icon(icon, color: brandColor),
+        title: Text(text),
+        trailing: const Icon(Icons.chevron_right),
+        enabled: !busy,
+        onTap: busy ? null : () => run(work),
+      );
 
-        const Divider(),
-
-        if (recent.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              recorded == null
-                  ? 'Data belum terkonfirmasi.'
-                  : 'Belum ada absensi masuk yang tercatat.',
-            ),
-          ),
-
-        for (final e in recent)
-          ListTile(
-            title: Text(e['name'] as String),
-            subtitle: Text('${e['group']} · ${status(e)}'),
-            trailing: Text('${hour(e['at'])} WIB'),
-          ),
-      ],
+  List<Widget> overview() => [
+    Text(
+      schoolName,
+      style: Theme.of(context).textTheme.headlineSmall
+          ?.copyWith(fontWeight: FontWeight.w700),
     ),
-  );
 
-  Widget content(double width) => ListView(
-    padding: EdgeInsets.all(width >= 720 ? 28 : 16),
-    children: [
-      Text(
-        schoolName,
-        style: Theme.of(context).textTheme.headlineMedium
-            ?.copyWith(fontWeight: FontWeight.w700),
+    Text(date == null ? roleName : '${dateLabel(date!)} WIB'),
+
+    if (admin) stats(),
+
+    if (admin || officer) session(),
+
+    if (guardian)
+      Panel(
+        padding: 0,
+        child: tile(
+          Icons.family_restroom_outlined,
+          'Anak saya',
+          () => visit(Family(s)),
+        ),
       ),
 
-      const SizedBox(height: 4),
-
-      Text(date == null ? roleName : '$roleName · ${dateLabel(date!)} WIB'),
-
-      const SizedBox(height: 16),
-
-      ...feedback,
-
-      if (admin) ...[metrics(width >= 620), const SizedBox(height: 16)],
-
-      if (admin || officer) sessionPanel(),
-
-      if (admin) ...[const SizedBox(height: 16), activity()],
-
-      if (guardian)
-        Panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Kehadiran anak',
+    if (admin)
+      Panel(
+        padding: 0,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                'Catatan terbaru',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-
-              const SizedBox(height: 8),
-
-              const Text(
-                'Lihat catatan masuk anak yang '
-                'terhubung dengan akun Anda.',
-              ),
-
-              const SizedBox(height: 16),
-
-              FilledButton(
-                onPressed: busy ? null : () => run(() => visit(Family(s))),
-                child: const Text('Anak saya'),
-              ),
-            ],
-          ),
-        ),
-
-      const SizedBox(height: 16),
-
-      ExpansionTile(
-        title: const Text('Identitas sekolah'),
-        children: [SelectableText(s.root.id)],
-      ),
-    ],
-  );
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final desktop = constraints.maxWidth >= 940;
-
-      return Scaffold(
-        key: scaffoldKey,
-
-        appBar: AppBar(
-          title: const Text('Absensi Siswa'),
-          actions: [
-            IconButton(
-              tooltip: 'Muat ulang',
-              onPressed: busy ? null : () => run(load),
-              icon: const Icon(Icons.refresh),
             ),
 
-            const SizedBox(width: 8),
+            const Divider(),
+
+            if (recent.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  recorded == null
+                      ? 'Data belum terkonfirmasi.'
+                      : 'Belum ada catatan.',
+                ),
+              ),
+
+            for (final e in recent)
+              ListTile(
+                title: Text(
+                  e['name'] as String,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text('${e['group']} · ${status(e)}'),
+                trailing: Text(hour(e['at'])),
+              ),
           ],
         ),
+      ),
+  ];
 
-        drawer: desktop
-            ? null
-            : Drawer(
-                child: SafeArea(child: ListView(children: [navigation()])),
-              ),
+  List<Widget> menu() => [
+    Panel(
+      padding: 0,
+      child: Column(
+        children: [
+          if (admin) ...[
+            tile(
+              Icons.school_outlined,
+              'Akademik',
+              () => visit(AcademicPage(s)),
+            ),
 
-        body: SafeArea(
-          child: Row(
-            children: [
-              if (desktop)
-                Container(
-                  width: 244,
-                  color: Colors.white,
-                  child: ListView(children: [navigation()]),
-                ),
+            const Divider(),
 
-              if (desktop) const VerticalDivider(width: 1, color: borderColor),
+            tile(
+              Icons.groups_outlined,
+              'Data siswa',
+              () => visit(Office(s, 'Siswa')),
+            ),
 
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (_, inner) => content(inner.maxWidth),
-                ),
-              ),
-            ],
-          ),
+            const Divider(),
+
+            tile(
+              Icons.people_outline,
+              'Petugas dan wali',
+              () => visit(Office(s, 'Akses')),
+            ),
+
+            const Divider(),
+
+            tile(
+              Icons.receipt_long_outlined,
+              'Rekap absensi',
+              () => visit(Report(s)),
+            ),
+
+            const Divider(),
+
+            tile(Icons.schedule_outlined, 'Jam masuk', editSchedule),
+          ],
+
+          if (admin) const Divider(),
+
+          if (admin || officer)
+            tile(
+              Icons.qr_code_scanner,
+              'Pindai QR masuk',
+              () => visit(Gate(s, schoolName)),
+            ),
+
+          if (guardian)
+            tile(
+              Icons.family_restroom_outlined,
+              'Anak saya',
+              () => visit(Family(s)),
+            ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> profile() => [
+    Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(roleName, style: Theme.of(context).textTheme.titleLarge),
+
+          const SizedBox(height: 8),
+
+          Text(FirebaseAuth.instance.currentUser?.email ?? ''),
+
+          const SizedBox(height: 8),
+
+          Text(schoolName),
+
+          const SizedBox(height: 8),
+
+          const Text('ID sekolah'),
+
+          SelectableText(s.root.id),
+        ],
+      ),
+    ),
+
+    Panel(
+      padding: 0,
+      child: Column(
+        children: [
+          tile(Icons.swap_horiz, 'Ganti sekolah', widget.changeSchool),
+
+          const Divider(),
+
+          tile(Icons.logout, 'Keluar', FirebaseAuth.instance.signOut),
+        ],
+      ),
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(['Absensi Siswa', 'Menu', 'Akun'][index]),
+      actions: [
+        IconButton(
+          tooltip: 'Muat ulang',
+          onPressed: busy ? null : () => run(load),
+          icon: const Icon(Icons.refresh),
         ),
-      );
-    },
+      ],
+    ),
+
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          for (final widget in [
+            ...feedback,
+            ...(index == 0
+                ? overview()
+                : index == 1
+                ? menu()
+                : profile()),
+          ])
+            Padding(padding: const EdgeInsets.only(bottom: 12), child: widget),
+        ],
+      ),
+    ),
+
+    bottomNavigationBar: NavigationBar(
+      selectedIndex: index,
+      onDestinationSelected: (value) {
+        if (!busy) {
+          setState(() => index = value);
+        }
+      },
+      destinations: const [
+        NavigationDestination(
+          icon: Icon(Icons.home_outlined),
+          label: 'Beranda',
+        ),
+
+        NavigationDestination(
+          icon: Icon(Icons.grid_view_outlined),
+          label: 'Menu',
+        ),
+
+        NavigationDestination(icon: Icon(Icons.person_outline), label: 'Akun'),
+      ],
+    ),
   );
 }

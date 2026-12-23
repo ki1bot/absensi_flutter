@@ -49,3 +49,5 @@ app.*.map.json
 .widget_preview/
 
 node_modules/
+
+/android/build/

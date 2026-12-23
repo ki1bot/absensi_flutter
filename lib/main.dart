@@ -11,13 +11,25 @@ import 'firebase_options.dart';
 import 'store.dart';
 import 'ui.dart';
 import 'dashboard.dart';
-import 'public_site.dart';
 
 final auth = FirebaseAuth.instance;
 final prefs = SharedPreferencesAsync();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    runApp(
+      shell(
+        'unsupported',
+        const PageBody('Absensi Siswa', [
+          Text('Aplikasi ini tersedia untuk Android.'),
+        ]),
+      ),
+    );
+
+    return;
+  }
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
@@ -57,10 +69,7 @@ class AbsensiApp extends StatelessWidget {
       final user = snap.data;
 
       if (user == null) {
-        return shell(
-          'auth',
-          kIsWeb ? const PublicSite(account: Account()) : const Account(),
-        );
+        return shell('auth', const Account());
       }
 
       if (!user.emailVerified) {
@@ -222,6 +231,7 @@ class _Lobby extends State<Lobby> {
   String error = '';
 
   String get keyName => 'school:${widget.user.uid}';
+
   String get draft => 'draft:${widget.user.uid}';
 
   @override
@@ -260,6 +270,7 @@ class _Lobby extends State<Lobby> {
     await s.create(data[0], data[1], minutes(data[2]));
 
     await select(s.root.id);
+
     await prefs.remove(draft);
   }
 

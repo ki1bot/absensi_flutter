@@ -3,23 +3,29 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
     function verified() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null
+        && request.auth.token.email_verified == true;
     }
 
     function fields(data, keys) {
-      return data.keys().hasOnly(keys) && data.keys().hasAll(keys);
+      return data.keys().hasOnly(keys)
+        && data.keys().hasAll(keys);
     }
 
     function label(v) {
-      return v is string && v.size() > 0 && v.size() <= 140;
+      return v is string
+        && v.size() > 0
+        && v.size() <= 140;
     }
 
     function nis(v) {
-      return v is string && v.matches('[0-9]{1,32}');
+      return v is string
+        && v.matches('[0-9]{1,32}');
     }
 
     function token(v) {
-      return v is string && v.matches('[a-f0-9]{48}');
+      return v is string
+        && v.matches('[a-f0-9]{48}');
     }
 
     function school(s) {
@@ -28,6 +34,35 @@ service cloud.firestore {
 
     function member(s,u) {
       return /databases/$(db)/documents/schools/$(s)/members/$(u);
+    }
+
+    function academic(s) {
+      return /databases/$(db)/documents/schools/$(s)/academic/settings;
+    }
+
+    function schoolYear(s,y) {
+      return /databases/$(db)/documents/schools/$(s)/academicYears/$(y);
+    }
+
+    function classroom(s,y,c) {
+      return /databases/$(db)/documents/schools/$(s)/academicYears/$(y)/classes/$(c);
+    }
+
+    function yearId(y) {
+      return y is string
+        && y.matches('[0-9]{4}-[0-9]{4}');
+    }
+
+    function classCode(c) {
+      return c is string
+        && c.matches('[A-Z0-9_-]{1,32}');
+    }
+
+    function enrollment(s,d) {
+      return yearId(d.year)
+        && classCode(d.group)
+        && get(academic(s)).data.year == d.year
+        && get(classroom(s,d.year,d.group)).data.active == true;
     }
 
     function student(s,n) {
@@ -58,105 +93,267 @@ service cloud.firestore {
 
     function linked(s,n) {
       return role(s,['guardian'])
-        && exists(/databases/$(db)/documents/schools/$(s)/members/$(request.auth.uid)/children/$(n));
+        && exists(
+          /databases/$(db)/documents/schools/$(s)/members/$(request.auth.uid)/children/$(n)
+        );
     }
 
     function own(s) {
-      return verified() && request.auth.uid == s;
+      return verified()
+        && request.auth.uid == s;
     }
 
     function validSchool(s,d) {
-      return fields(d,['name','operator','owner','zone','minutes'])
-        && d.owner == s && d.zone == 'Asia/Jakarta'
-        && label(d.name) && label(d.operator)
-        && d.minutes is int && d.minutes >= 0 && d.minutes < 1440;
+      return fields(
+        d,
+        ['name','operator','owner','zone','minutes']
+      )
+        && d.owner == s
+        && d.zone == 'Asia/Jakarta'
+        && label(d.name)
+        && label(d.operator)
+        && d.minutes is int
+        && d.minutes >= 0
+        && d.minutes < 1440;
     }
 
     function keyAt(t) {
       let w = t + duration.value(7,'h');
-      return string(w.year()*10000 + w.month()*100 + w.day());
+
+      return string(
+        w.year()*10000 + w.month()*100 + w.day()
+      );
     }
 
     function validDay(s,k,d) {
       let w = request.time + duration.value(7,'h');
-      let start = timestamp.date(w.year(),w.month(),w.day()) - duration.value(7,'h');
+
+      let start = timestamp.date(
+        w.year(),
+        w.month(),
+        w.day()
+      ) - duration.value(7,'h');
+
       return fields(d,['start','end','cut','open','by'])
         && k == keyAt(request.time)
         && d.start == start
         && d.end == start + duration.value(24,'h')
-        && d.cut == start + duration.value(get(school(s)).data.minutes + 1,'m')
-        && d.open == true && d.by == request.auth.uid;
+        && d.cut == start + duration.value(
+          get(school(s)).data.minutes + 1,
+          'm'
+        )
+        && d.open == true
+        && d.by == request.auth.uid;
     }
 
     function entryOK(s,k,n,d) {
       let p = get(student(s,n)).data;
-      let proof = getAfter(/databases/$(db)/documents/schools/$(s)/scanReceipts/$(request.auth.uid)).data;
+
+      let proof = getAfter(
+        /databases/$(db)/documents/schools/$(s)/scanReceipts/$(request.auth.uid)
+      ).data;
+
       let c = get(card(s,proof.token)).data;
+
       let a = get(day(s,k)).data;
+
       return fields(d,['nis','name','group','at','cut','by'])
-        && nis(n) && d.nis == n
-        && proof.at == request.time && proof.token == p.token
-        && p.active && c.active && c.nis == n
-        && d.name == p.name && d.group == p.group
-        && a.open && request.time >= a.start && request.time < a.end
-        && d.cut == a.cut && d.at == request.time
+        && nis(n)
+        && d.nis == n
+        && proof.at == request.time
+        && proof.token == p.token
+        && p.active
+        && c.active
+        && c.nis == n
+        && d.name == p.name
+        && d.group == p.group
+        && a.open
+        && request.time >= a.start
+        && request.time < a.end
+        && d.cut == a.cut
+        && d.at == request.time
         && d.by == request.auth.uid;
     }
 
     match /schools/{s} {
-      allow get: if own(s) || role(s,['gate','admin','guardian']);
+      allow get: if own(s)
+        || role(s,['gate','admin','guardian']);
 
-      allow create: if own(s) && validSchool(s,request.resource.data)
+      allow create: if own(s)
+        && validSchool(s,request.resource.data)
         && getAfter(member(s,s)).data.role == 'admin'
         && getAfter(member(s,s)).data.active;
 
-      allow update: if admin(s) && validSchool(s,request.resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['minutes']);
+      allow update: if admin(s)
+        && validSchool(s,request.resource.data)
+        && request.resource.data.diff(
+          resource.data
+        ).affectedKeys().hasOnly(['minutes']);
+
+      match /academic/settings {
+        allow get: if admin(s);
+
+        allow create, update: if admin(s)
+          && fields(
+            request.resource.data,
+            ['year','weekdays']
+          )
+          && yearId(request.resource.data.year)
+          && exists(
+            schoolYear(s,request.resource.data.year)
+          )
+          && request.resource.data.weekdays is list
+          && request.resource.data.weekdays.size() > 0
+          && request.resource.data.weekdays.size() <= 7
+          && request.resource.data.weekdays.hasOnly(
+            [1,2,3,4,5,6,7]
+          )
+          && request.resource.data.weekdays.toSet().size()
+            == request.resource.data.weekdays.size();
+      }
+
+      match /academicYears/{y} {
+        allow read: if admin(s);
+
+        allow create: if admin(s)
+          && yearId(y)
+          && fields(
+            request.resource.data,
+            ['start','end']
+          )
+          && request.resource.data.start is int
+          && request.resource.data.start >= 2000
+          && request.resource.data.start <= 2098
+          && request.resource.data.end
+            == request.resource.data.start + 1
+          && y == string(request.resource.data.start)
+            + '-'
+            + string(request.resource.data.end);
+
+        match /classes/{c} {
+          function validClass(d) {
+            return classCode(c)
+              && exists(schoolYear(s,y))
+              && fields(d,['name','active'])
+              && label(d.name)
+              && d.active is bool;
+          }
+
+          allow read: if admin(s);
+
+          allow create, update: if admin(s)
+            && validClass(request.resource.data);
+        }
+      }
+
+      match /holidays/{k} {
+        allow read: if admin(s);
+
+        allow create, update: if admin(s)
+          && k.matches(
+            '[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])'
+          )
+          && fields(request.resource.data,['name'])
+          && label(request.resource.data.name);
+
+        allow delete: if admin(s);
+      }
+
+      match /studentProfiles/{n} {
+        allow get: if admin(s);
+
+        allow create, update: if admin(s)
+          && nis(n)
+          && existsAfter(student(s,n))
+          && fields(
+            request.resource.data,
+            ['nisn','gender']
+          )
+          && request.resource.data.nisn is string
+          && (
+            request.resource.data.nisn == ''
+            || request.resource.data.nisn.matches('[0-9]{10}')
+          )
+          && request.resource.data.gender in ['','L','P'];
+      }
 
       match /members/{u} {
         function validMember(d) {
-          return fields(d,['name','role','active']) && label(d.name) && d.active is bool;
+          return fields(d,['name','role','active'])
+            && label(d.name)
+            && d.active is bool;
         }
 
-        allow get: if (verified() && request.auth.uid == u) || admin(s);
+        allow get: if (
+          verified() && request.auth.uid == u
+        ) || admin(s);
+
         allow list: if admin(s);
 
-        allow create: if validMember(request.resource.data) && (
-          (own(s) && u == s && !exists(school(s))
+        allow create: if validMember(
+          request.resource.data
+        ) && (
+          (
+            own(s)
+            && u == s
+            && !exists(school(s))
             && getAfter(school(s)).data.owner == s
-            && request.resource.data.active && request.resource.data.role == 'admin')
-          || (admin(s) && u != s && request.resource.data.role in ['gate','guardian'])
+            && request.resource.data.active
+            && request.resource.data.role == 'admin'
+          )
+          || (
+            admin(s)
+            && u != s
+            && request.resource.data.role in ['gate','guardian']
+          )
         );
 
-        allow update: if admin(s) && u != s
+        allow update: if admin(s)
+          && u != s
           && validMember(request.resource.data)
           && request.resource.data.role == resource.data.role;
 
         match /children/{n} {
-          allow read: if admin(s) || (request.auth.uid == u && role(s,['guardian']));
+          allow read: if admin(s)
+            || (
+              request.auth.uid == u
+              && role(s,['guardian'])
+            );
 
-          allow create, update: if admin(s) && nis(n)
+          allow create, update: if admin(s)
+            && nis(n)
             && getAfter(member(s,u)).data.role == 'guardian'
-            && fields(request.resource.data,['name','group'])
-            && request.resource.data.name == get(student(s,n)).data.name
-            && request.resource.data.group == get(student(s,n)).data.group;
+            && fields(
+              request.resource.data,
+              ['name','group']
+            )
+            && request.resource.data.name
+              == get(student(s,n)).data.name
+            && request.resource.data.group
+              == get(student(s,n)).data.group;
 
           allow delete: if admin(s);
         }
       }
 
       match /scanReceipts/{u} {
-        allow create, update: if gate(s) && request.auth.uid == u
-          && fields(request.resource.data,['at','token'])
+        allow create, update: if gate(s)
+          && request.auth.uid == u
+          && fields(
+            request.resource.data,
+            ['at','token']
+          )
           && token(request.resource.data.token)
           && request.resource.data.at == request.time;
       }
 
       match /clocks/{u} {
-        allow get: if verified() && request.auth.uid == u
+        allow get: if verified()
+          && request.auth.uid == u
           && role(s,['admin','gate','guardian']);
 
-        allow create, update: if verified() && request.auth.uid == u
+        allow create, update: if verified()
+          && request.auth.uid == u
           && role(s,['admin','gate','guardian'])
           && fields(request.resource.data,['at'])
           && request.resource.data.at == request.time;
@@ -164,56 +361,133 @@ service cloud.firestore {
 
       match /students/{n} {
         function valid(d) {
-          return nis(n) && fields(d,['name','group','active','token'])
-            && label(d.name) && label(d.group) && d.active is bool;
+          return nis(n)
+            && (
+              fields(
+                d,
+                ['name','group','active','token']
+              )
+              || (
+                fields(
+                  d,
+                  ['name','group','active','token','year']
+                )
+                && yearId(d.year)
+                && classCode(d.group)
+              )
+            )
+            && label(d.name)
+            && label(d.group)
+            && d.active is bool;
         }
 
         function current(t) {
-          return token(t) && getAfter(card(s,t)).data.nis == n
+          return token(t)
+            && getAfter(card(s,t)).data.nis == n
             && getAfter(card(s,t)).data.active;
         }
 
         allow get: if gate(s);
+
         allow list: if admin(s);
 
-        allow create: if admin(s) && valid(request.resource.data)
-          && request.resource.data.token == null && request.resource.data.active;
+        allow create: if admin(s)
+          && valid(request.resource.data)
+          && request.resource.data.token == null
+          && request.resource.data.active
+          && (
+            'year' in request.resource.data
+              ? enrollment(s,request.resource.data)
+              : !exists(academic(s))
+          );
 
-        allow update: if admin(s) && valid(request.resource.data) && (
-          request.resource.data.token == resource.data.token ||
-          (current(request.resource.data.token) &&
-            (resource.data.token == null || getAfter(card(s,resource.data.token)).data.active == false))
-        );
+        allow update: if admin(s)
+          && valid(request.resource.data)
+          && (
+            (
+              'year' in request.resource.data
+              && (
+                !request.resource.data.diff(
+                  resource.data
+                ).affectedKeys().hasAny(['year','group'])
+                || enrollment(s,request.resource.data)
+              )
+            )
+            || (
+              !('year' in resource.data)
+              && !('year' in request.resource.data)
+              && (
+                request.resource.data.group
+                  == resource.data.group
+                || !exists(academic(s))
+              )
+            )
+          )
+          && (
+            request.resource.data.token
+              == resource.data.token
+            || (
+              current(request.resource.data.token)
+              && (
+                resource.data.token == null
+                || getAfter(
+                  card(s,resource.data.token)
+                ).data.active == false
+              )
+            )
+          );
       }
 
       match /cards/{t} {
         allow get: if gate(s);
 
-        allow create: if admin(s) && token(t)
-          && fields(request.resource.data,['nis','active'])
+        allow create: if admin(s)
+          && token(t)
+          && fields(
+            request.resource.data,
+            ['nis','active']
+          )
           && nis(request.resource.data.nis)
           && request.resource.data.active == true
-          && getAfter(student(s,request.resource.data.nis)).data.token == t
-          && getAfter(student(s,request.resource.data.nis)).data.active;
+          && getAfter(
+            student(s,request.resource.data.nis)
+          ).data.token == t
+          && getAfter(
+            student(s,request.resource.data.nis)
+          ).data.active;
 
-        allow update: if admin(s) && resource.data.active
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        allow update: if admin(s)
+          && resource.data.active
+          && request.resource.data.diff(
+            resource.data
+          ).affectedKeys().hasOnly(['active'])
           && request.resource.data.active == false
-          && getAfter(student(s,resource.data.nis)).data.token != t;
+          && getAfter(
+            student(s,resource.data.nis)
+          ).data.token != t;
       }
 
       match /days/{k} {
         allow get: if gate(s);
-        allow create: if admin(s) && validDay(s,k,request.resource.data);
 
-        allow update: if admin(s) && k == keyAt(request.time)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open'])
+        allow create: if admin(s)
+          && validDay(s,k,request.resource.data);
+
+        allow update: if admin(s)
+          && k == keyAt(request.time)
+          && request.resource.data.diff(
+            resource.data
+          ).affectedKeys().hasOnly(['open'])
           && request.resource.data.open is bool;
 
         match /entries/{n} {
-          allow get: if gate(s) || linked(s,n);
+          allow get: if gate(s)
+            || linked(s,n);
+
           allow list: if admin(s);
-          allow create: if gate(s) && entryOK(s,k,n,request.resource.data);
+
+          allow create: if gate(s)
+            && entryOK(s,k,n,request.resource.data);
         }
       }
     }
