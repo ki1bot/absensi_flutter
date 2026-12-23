@@ -3,31 +3,36 @@ import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'firebase_options.dart';
 import 'store.dart';
 import 'ui.dart';
-import 'office.dart';
-import 'attendance.dart';
+import 'dashboard.dart';
+import 'public_site.dart';
 
 final auth = FirebaseAuth.instance;
 final prefs = SharedPreferencesAsync();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
   FirebaseFirestore.instance.settings = const Settings(
     persistenceEnabled: false,
   );
+
   runApp(const AbsensiApp());
 }
 
 Widget shell(String id, Widget page) => MaterialApp(
   key: ValueKey(id),
   title: 'Absensi Siswa',
-  theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+  debugShowCheckedModeBanner: false,
+  theme: appTheme(),
   home: page,
 );
 
@@ -41,6 +46,7 @@ class AbsensiApp extends StatelessWidget {
       if (snap.hasError) {
         return shell('error', PageBody('Akun', [Text('${snap.error}')]));
       }
+
       if (snap.connectionState == ConnectionState.waiting) {
         return shell(
           'load',
@@ -49,8 +55,18 @@ class AbsensiApp extends StatelessWidget {
       }
 
       final user = snap.data;
-      if (user == null) return shell('auth', const Account());
-      if (!user.emailVerified) return shell(user.uid, const Verify());
+
+      if (user == null) {
+        return shell(
+          'auth',
+          kIsWeb ? const PublicSite(account: Account()) : const Account(),
+        );
+      }
+
+      if (!user.emailVerified) {
+        return shell(user.uid, const Verify());
+      }
+
       return Lobby(key: ValueKey(user.uid), user: user);
     },
   );
@@ -69,6 +85,7 @@ class _Account extends State<Account> with Task<Account> {
 
   Future<void> register(bool founder) async {
     List<String>? info;
+
     if (founder) {
       info = await ask(
         context,
@@ -76,7 +93,9 @@ class _Account extends State<Account> with Task<Account> {
         ['Nama sekolah', 'Nama admin', 'Jam masuk'],
         initial: ['', '', '07:00'],
       );
+
       if (info == null) return;
+
       label(info[0]);
       label(info[1]);
       minutes(info[2]);
@@ -86,38 +105,69 @@ class _Account extends State<Account> with Task<Account> {
       email: email.trim(),
       password: password,
     );
+
     if (info != null) {
       await prefs.setString('draft:${c.user!.uid}', jsonEncode(info));
     }
+
     await c.user!.sendEmailVerification();
   }
 
   @override
   Widget build(BuildContext context) => PageBody('Absensi Siswa', [
+    Text(
+      'Masuk ke akun',
+      style: Theme.of(context).textTheme.headlineSmall
+          ?.copyWith(fontWeight: FontWeight.w700),
+    ),
+
     TextField(
       decoration: const InputDecoration(labelText: 'Email'),
       keyboardType: TextInputType.emailAddress,
+      autofillHints: const [AutofillHints.email],
       onChanged: (v) => email = v,
     ),
+
     TextField(
       decoration: const InputDecoration(labelText: 'Kata sandi'),
       obscureText: true,
+      autofillHints: const [AutofillHints.password],
       onChanged: (v) => password = v,
     ),
+
     ...feedback,
-    action('Masuk', () async {
-      await auth.signInWithEmailAndPassword(
-        email: email.trim(),
-        password: password,
-      );
-    }),
+
+    FilledButton(
+      onPressed: busy
+          ? null
+          : () => run(() async {
+              await auth.signInWithEmailAndPassword(
+                email: email.trim(),
+                password: password,
+              );
+            }),
+      child: const Text('Masuk'),
+    ),
+
+    TextButton(
+      onPressed: busy
+          ? null
+          : () => run(() async {
+              await auth.sendPasswordResetEmail(email: email.trim());
+
+              message =
+                  'Periksa email untuk melanjutkan '
+                  'pemulihan akun.';
+            }),
+      child: const Text('Reset kata sandi'),
+    ),
+
+    const Divider(),
+
     action('Daftarkan sekolah', () => register(true)),
+
     action('Daftar sebagai petugas atau wali', () => register(false)),
-    action('Reset kata sandi', () async {
-      await auth.sendPasswordResetEmail(email: email.trim());
-      message = 'Periksa email untuk melanjutkan pemulihan akun.';
-    }),
-  ]);
+  ], maxWidth: 460);
 }
 
 class Verify extends StatefulWidget {
@@ -130,17 +180,26 @@ class Verify extends StatefulWidget {
 class _Verify extends State<Verify> with Task<Verify> {
   @override
   Widget build(BuildContext context) => PageBody('Verifikasi email', [
-    Text('Buka tautan verifikasi di ${auth.currentUser?.email}.'),
+    Text(
+      'Buka tautan verifikasi di '
+      '${auth.currentUser?.email}.',
+    ),
+
     ...feedback,
+
     action('Saya sudah memverifikasi email', () async {
       await auth.currentUser!.reload();
+
       await auth.currentUser!.getIdToken(true);
+
       message = 'Periksa kembali status verifikasi email.';
     }),
+
     action(
       'Kirim ulang email',
       () => auth.currentUser!.sendEmailVerification(),
     ),
+
     action('Keluar', auth.signOut),
   ]);
 }
@@ -156,7 +215,9 @@ class Lobby extends StatefulWidget {
 
 class _Lobby extends State<Lobby> {
   School? school;
+
   Stream<DocumentSnapshot<RowData>>? membership;
+
   bool loading = true;
   String error = '';
 
@@ -172,11 +233,14 @@ class _Lobby extends State<Lobby> {
   Future<void> restore() async {
     try {
       await widget.user.getIdToken(true);
+
       final saved = await prefs.getString(keyName);
+
       if (saved != null) {
         await select(saved);
       } else {
         final raw = await prefs.getString(draft);
+
         if (raw != null) {
           await found(List<String>.from(jsonDecode(raw) as List));
         }
@@ -184,12 +248,17 @@ class _Lobby extends State<Lobby> {
     } catch (e) {
       error = e.toString();
     }
-    if (mounted) setState(() => loading = false);
+
+    if (mounted) {
+      setState(() => loading = false);
+    }
   }
 
   Future<void> found(List<String> data) async {
     final s = School(widget.user.uid);
+
     await s.create(data[0], data[1], minutes(data[2]));
+
     await select(s.root.id);
     await prefs.remove(draft);
   }
@@ -199,12 +268,15 @@ class _Lobby extends State<Lobby> {
       await prefs.remove(keyName);
     } else {
       docId(id);
+
       await prefs.setString(keyName, id);
     }
 
     if (!mounted) return;
+
     setState(() {
       school = id == null ? null : School(id);
+
       membership = school?.members
           .doc(widget.user.uid)
           .snapshots(includeMetadataChanges: true);
@@ -226,13 +298,17 @@ class _Lobby extends State<Lobby> {
     );
 
     final s = school;
-    if (s == null) return setup(error.isEmpty ? 'Menunggu aktivasi.' : error);
+
+    if (s == null) {
+      return setup(error.isEmpty ? 'Menunggu aktivasi.' : error);
+    }
 
     return StreamBuilder<DocumentSnapshot<RowData>>(
       key: ValueKey(s.root.id),
       stream: membership,
       builder: (_, snap) {
         final doc = snap.data;
+
         if (snap.hasError ||
             doc == null ||
             doc.metadata.isFromCache ||
@@ -245,12 +321,21 @@ class _Lobby extends State<Lobby> {
         }
 
         final data = doc.data();
+
         if (data == null || data['active'] != true) {
           return setup('Menunggu aktivasi di sekolah ${s.root.id}.');
         }
 
         final role = data['role'] as String;
-        return shell('${widget.user.uid}/${s.root.id}/$role', Home(s, role));
+
+        if (!['admin', 'gate', 'guardian'].contains(role)) {
+          return setup('Peran akun belum didukung.');
+        }
+
+        return shell(
+          '${widget.user.uid}/${s.root.id}/$role',
+          Home(s, role, changeSchool: () => select(null)),
+        );
       },
     );
   }
@@ -267,7 +352,9 @@ class Setup extends StatefulWidget {
 
   final String note;
   final String uid;
+
   final Future<void> Function(String?) select;
+
   final Future<void> Function(List<String>) found;
 
   @override
@@ -278,15 +365,24 @@ class _Setup extends State<Setup> with Task<Setup> {
   @override
   Widget build(BuildContext context) => PageBody('Aktivasi sekolah', [
     SelectableText('UID akun Anda\n${widget.uid}'),
+
     const Text(
-      'Tunjukkan UID kepada operator sekolah untuk penugasan atau tautan anak.',
+      'Tunjukkan UID kepada operator sekolah '
+      'untuk penugasan atau tautan anak.',
     ),
+
     Text(widget.note),
+
     ...feedback,
+
     action('Masukkan ID sekolah', () async {
       final v = await ask(context, 'Sekolah tujuan', ['ID sekolah']);
-      if (v != null) await widget.select(v.first);
+
+      if (v != null) {
+        await widget.select(v.first);
+      }
     }),
+
     action('Saya pendiri sekolah', () async {
       final v = await ask(
         context,
@@ -294,92 +390,12 @@ class _Setup extends State<Setup> with Task<Setup> {
         ['Nama sekolah', 'Nama admin', 'Jam masuk'],
         initial: ['', '', '07:00'],
       );
-      if (v != null) await widget.found(v);
+
+      if (v != null) {
+        await widget.found(v);
+      }
     }),
-    action('Keluar', auth.signOut),
-  ]);
-}
 
-class Home extends StatefulWidget {
-  const Home(this.s, this.role, {super.key});
-
-  final School s;
-  final String role;
-
-  @override
-  State<Home> createState() => _Home();
-}
-
-class _Home extends State<Home> with Task<Home> {
-  String title = 'Sekolah';
-  String instruction = '';
-
-  School get s => widget.s;
-
-  @override
-  void initState() {
-    super.initState();
-    run(load);
-  }
-
-  Future<void> load() async {
-    final data = (await s.root.get(server)).data()!;
-    title = data['name'];
-    if (widget.role != 'admin') return;
-
-    final active = s.students.where('active', isEqualTo: true);
-    if ((await active.limit(1).get(server)).docs.isEmpty) {
-      instruction = 'Impor daftar siswa.';
-    } else if ((await active.where('token', isNull: true).limit(1).get(server))
-        .docs
-        .isNotEmpty) {
-      instruction = 'Siapkan kartu siswa.';
-    } else {
-      final d = (await s.day(await s.today()).get(server)).data();
-      instruction = d?['open'] == true
-          ? 'Sesi gerbang terbuka.'
-          : 'Buka sesi hari ini.';
-    }
-  }
-
-  Future<void> visit(Widget page) async {
-    await Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => page));
-    if (mounted) await load();
-  }
-
-  @override
-  Widget build(BuildContext context) => PageBody(title, [
-    SelectableText('ID sekolah\n${s.root.id}'),
-    Text(instruction),
-    ...feedback,
-    if (widget.role == 'admin') ...[
-      action('Data siswa, impor, dan kartu', () => visit(Office(s, 'Siswa'))),
-      action('Akses petugas dan wali', () => visit(Office(s, 'Akses'))),
-      action('Ubah jam masuk', () async {
-        final data = (await s.root.get(server)).data()!;
-        if (!context.mounted) return;
-        final v = await ask(
-          context,
-          'Jadwal untuk sesi baru',
-          ['Jam masuk'],
-          initial: [minuteLabel(data['minutes'])],
-        );
-        if (v != null) await s.root.update({'minutes': minutes(v.first)});
-      }),
-      action('Buka sesi hari ini', () async {
-        await s.session(true);
-        await load();
-      }),
-      action('Tutup sesi hari ini', () async {
-        await s.session(false);
-        await load();
-      }),
-      action('Rekap dan ekspor', () => visit(Report(s))),
-    ],
-    if (widget.role == 'guardian') action('Anak saya', () => visit(Family(s))),
-    if (widget.role != 'guardian')
-      action('Scan masuk', () => visit(Gate(s, title))),
     action('Keluar', auth.signOut),
   ]);
 }
