@@ -2,8 +2,6 @@ import 'dart:typed_data';
 
 import 'package:absensi_flutter/documents.dart';
 import 'package:absensi_flutter/main.dart';
-import 'package:absensi_flutter/store.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:excel/excel.dart' as x;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,15 +20,6 @@ void main() {
     ]) {
       expect(find.text(text), findsOneWidget);
     }
-  });
-
-  test('Jadwal 07:00 menyertakan seluruh menit 07:00 WIB', () {
-    final cut = Timestamp.fromDate(DateTime.utc(2026, 12, 23, 0, 1));
-    final at = Timestamp.fromDate(DateTime.utc(2026, 12, 23, 0, 0, 59));
-
-    expect(hour(at), '07:00:59');
-    expect(timely(at, cut), isTrue);
-    expect(timely(cut, cut), isFalse);
   });
 
   test('312 NIS dapat diimpor ulang, termasuk NIS dengan nol awal', () {

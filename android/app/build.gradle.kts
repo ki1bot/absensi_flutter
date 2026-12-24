@@ -1,3 +1,6 @@
+import java.util.Properties
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
@@ -5,6 +8,20 @@ plugins {
     // END: FlutterFire Configuration
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val releaseKeys = Properties().apply {
+    val propertiesFile = rootProject.file("key.properties")
+    if (propertiesFile.isFile) propertiesFile.inputStream().use { load(it) }
+}
+
+fun activationHost(configFile: String): String {
+    val file = project.file(configFile)
+    if (!file.isFile) return "not-configured.invalid"
+    val config = JsonSlurper().parse(file) as Map<*, *>
+    val projectId = (config["project_info"] as Map<*, *>)["project_id"] as String
+    require(Regex("[a-z][a-z0-9-]{4,29}").matches(projectId))
+    return "$projectId.web.app"
 }
 
 android {
@@ -30,13 +47,42 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["appLabel"] = "Absensi Siswa"
+    }
+
+    flavorDimensions += "environment"
+    productFlavors {
+        create("production") {
+            dimension = "environment"
+            manifestPlaceholders["activationHost"] = activationHost("google-services.json")
+        }
+        create("staging") {
+            dimension = "environment"
+            applicationIdSuffix = ".staging"
+            manifestPlaceholders["activationHost"] = activationHost("src/staging/google-services.json")
+            manifestPlaceholders["appLabel"] = "Absensi Siswa Staging"
+        }
+        create("local") {
+            dimension = "environment"
+            manifestPlaceholders["activationHost"] = "demo-absensi.invalid"
+            manifestPlaceholders["appLabel"] = "Absensi Siswa Demo"
+        }
+    }
+
+    signingConfigs {
+        if (releaseKeys.isNotEmpty()) {
+            create("production") {
+                storeFile = rootProject.file(releaseKeys.getProperty("storeFile"))
+                storePassword = releaseKeys.getProperty("storePassword")
+                keyAlias = releaseKeys.getProperty("keyAlias")
+                keyPassword = releaseKeys.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("production")
         }
     }
 }

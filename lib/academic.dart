@@ -1,212 +1,181 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'store.dart';
-import 'documents.dart';
 import 'ui.dart';
 
-class Academic {
-  Academic(this.s);
-
-  final School s;
-
-  Ref get settings => s.root.collection('academic').doc('settings');
-
-  Col get years => s.root.collection('academicYears');
-
-  Col get profiles => s.root.collection('studentProfiles');
-
-  Col get holidays => s.root.collection('holidays');
-
-  Col classes(String year) => years.doc(docId(year)).collection('classes');
-
-  Future<String?> activeYear() async {
-    final data = (await settings.get(server)).data();
-
-    return data?['year'] as String?;
-  }
-
-  Future<void> createYear(String input) async {
-    final year = int.tryParse(input);
-
-    if (year == null || year < 2000 || year > 2098) {
-      throw const FormatException('Gunakan empat digit tahun awal.');
-    }
-
-    final id = '$year-${year + 1}';
-    final ref = years.doc(id);
-
-    await s.db.runTransaction((tx) async {
-      if ((await tx.get(ref)).exists) {
-        throw StateError('Tahun ajaran sudah terdaftar.');
-      }
-
-      tx.set(ref, {'start': year, 'end': year + 1});
-    });
-  }
-
-  Future<void> activate(String year) async {
-    await s.db.runTransaction((tx) async {
-      final ref = years.doc(year);
-
-      if (!(await tx.get(ref)).exists) {
-        throw StateError('Tahun ajaran tidak ditemukan.');
-      }
-
-      final old = (await tx.get(settings)).data();
-
-      tx.set(settings, {
-        'year': year,
-        'weekdays': old?['weekdays'] ?? [1, 2, 3, 4, 5],
-      });
-    });
-  }
-
-  Future<void> createClass(String year, String code, String name) async {
-    code = code.toUpperCase().trim();
-
-    if (!RegExp(r'^[A-Z0-9_-]{1,32}$').hasMatch(code)) {
-      throw const FormatException('Kode kelas: 1–32 huruf, angka, - atau _.');
-    }
-
-    final ref = classes(year).doc(code);
-
-    await s.db.runTransaction((tx) async {
-      if ((await tx.get(ref)).exists) {
-        throw StateError('Kode kelas sudah digunakan.');
-      }
-
-      tx.set(ref, {'name': label(name), 'active': true});
-    });
-  }
-
-  Future<Map<String, RowData>> available(String year) async {
-    final docs = await s.pages(classes(year).where('active', isEqualTo: true));
-
-    return {for (final d in docs) d.id: d.data()};
-  }
-
-  Future<void> saveStudent({
-    required String nis,
-    required String name,
-    required String year,
-    required String group,
-    required String nisn,
-    required String gender,
-    required bool create,
-  }) async {
-    if (!RegExp(r'^[0-9]{1,32}$').hasMatch(nis)) {
-      throw const FormatException('NIS harus 1–32 digit.');
-    }
-
-    if (nisn.isNotEmpty && !RegExp(r'^[0-9]{10}$').hasMatch(nisn)) {
-      throw const FormatException('NISN harus kosong atau 10 digit.');
-    }
-
-    if (!['', 'L', 'P'].contains(gender)) {
-      throw const FormatException('Jenis kelamin: L, P, atau kosong.');
-    }
-
-    final ref = s.students.doc(nis);
-
-    await s.db.runTransaction((tx) async {
-      final config = (await tx.get(settings)).data();
-
-      final room = (await tx.get(classes(year).doc(group))).data();
-
-      final old = (await tx.get(ref)).data();
-
-      if (config?['year'] != year || room?['active'] != true) {
-        throw StateError('Tahun atau kelas tidak aktif.');
-      }
-
-      if (create && old != null) {
-        throw StateError('NIS sudah terdaftar.');
-      }
-
-      if (!create && old == null) {
-        throw StateError('Siswa tidak ditemukan.');
-      }
-
-      tx.set(ref, {
-        'name': label(name),
-        'group': group,
-        'year': year,
-        'active': old?['active'] ?? true,
-        'token': old?['token'],
-      });
-
-      tx.set(profiles.doc(nis), {'nisn': nisn, 'gender': gender});
-    });
-  }
-
-  Future<void> importStudents(
-    String year,
-    List<ImportRow> rows,
-    void Function(int) progress,
-  ) async {
-    if (rows.any((r) => !['Baru', 'Identik'].contains(r.kind))) {
-      throw StateError('Selesaikan kesalahan impor.');
-    }
-
-    var done = 0;
-
-    for (final r in rows) {
-      await s.db.runTransaction((tx) async {
-        final config = (await tx.get(settings)).data();
-
-        final room = (await tx.get(classes(year).doc(r.group))).data();
-
-        final ref = s.students.doc(r.nis);
-        final old = (await tx.get(ref)).data();
-
-        if (config?['year'] != year || room?['active'] != true) {
-          throw StateError('Kelas tidak tersedia pada baris ${r.line}.');
-        }
-
-        if (old != null &&
-            (old['name'] != r.name ||
-                old['group'] != r.group ||
-                (old['year'] != null && old['year'] != year))) {
-          throw StateError('Konflik pada baris ${r.line}.');
-        }
-
-        if (old == null || old['year'] == null) {
-          tx.set(ref, {
-            'name': r.name,
-            'group': r.group,
-            'year': year,
-            'active': old?['active'] ?? true,
-            'token': old?['token'],
-          });
-        }
-      });
-
-      progress(++done);
-    }
-  }
-}
-
 class AcademicPage extends StatefulWidget {
-  const AcademicPage(this.school, {super.key});
-
-  final School school;
-
+  const AcademicPage(this.s, {super.key});
+  final School s;
   @override
   State<AcademicPage> createState() => _AcademicPage();
 }
 
 class _AcademicPage extends State<AcademicPage> with Task<AcademicPage> {
-  late final a = Academic(widget.school);
+  School get s => widget.s;
+  late RowData config = {...s.info['latest']};
+  late List<int> days = List<int>.from(config['weekdays']);
+  late String name = s.info['name'],
+      operatorName = s.info['operator'],
+      start = minuteLabel(config['start']),
+      close = minuteLabel(config['close']),
+      end = minuteLabel(config['end']),
+      grace = config['grace'].toString();
+  late String year = config['year'];
+  Future<void> save(String op, RowData payload) async {
+    final result = await s.call(op, payload);
+    await s.refresh();
+    year = s.info['latest']['year'];
+    message = result['from'] == null
+        ? 'Perubahan disimpan.'
+        : 'Berlaku mulai ${dateLabel(result["from"])}.';
+  }
 
-  String? year;
+  Future<void> room([RowData? old]) async {
+    final values = await ask(
+      context,
+      old == null ? 'Kelas baru' : 'Ubah kelas',
+      [if (old == null) 'Kode kelas', 'Nama kelas'],
+      initial: old == null ? [] : [old['name']],
+    );
+    if (values == null) return;
+    final code = old?['group'] ?? values.first.toUpperCase();
+    if (old == null &&
+        s.rooms.any((r) => r['group'] == code && r['year'] == year)) {
+      throw const Failure('Kode kelas sudah terdaftar.');
+    }
+    await save('room', {
+      'year': year,
+      'group': code,
+      'name': values.last,
+      'active': old?['active'] ?? true,
+    });
+  }
 
-  List<QueryDocumentSnapshot<RowData>> years = [];
-  List<QueryDocumentSnapshot<RowData>> rooms = [];
-  List<QueryDocumentSnapshot<RowData>> holidays = [];
+  @override
+  Widget build(BuildContext context) => PageBody('Akademik', [
+    ...feedback,
+    heading('Tahun ajaran'),
+    Text(year == '' ? 'Belum diatur' : 'Pilihan terbaru · $year'),
+    action('Tambah atau aktifkan tahun', () async {
+      final v = await ask(context, 'Aktifkan tahun ajaran', [
+        'Tahun awal, misalnya 2026',
+      ]);
+      if (v != null) await save('year', {'start': int.tryParse(v.first)});
+    }),
+    for (final y in s.info['years'])
+      if (y != year)
+        action(
+          'Aktifkan $y',
+          () => save('year', {'start': int.parse(y.substring(0, 4))}),
+        ),
+    if (year != '') ...[
+      heading('Kelas · $year'),
+      primary('Tambah kelas', room),
+      for (final r in s.rooms)
+        if (r['year'] == year)
+          ExpansionTile(
+            title: Text('${r["group"]} · ${r["name"]}'),
+            subtitle: Text(r['active'] ? 'Aktif' : 'Arsip'),
+            children: [
+              action('Ubah nama', () => room(r)),
+              action(
+                r['active'] ? 'Arsipkan' : 'Aktifkan',
+                () => save('room', {...r, 'active': !r['active']}),
+              ),
+            ],
+          ),
+    ],
+    heading('Hari libur'),
+    action('Tambah hari libur', () async {
+      final day = await pickDay(context, s.today, s.today, future: true);
+      if (day == null || !context.mounted) return;
+      final v = await ask(context, 'Hari libur', ['Keterangan']);
+      if (v != null) await save('holiday', {'day': day, 'name': v.first});
+    }),
+    for (final h in rows(s.info['holidays']))
+      line(
+        h['name'],
+        dateLabel(h['day']),
+        tap: () => run(() async {
+          if (await ask(context, 'Hapus hari libur?', []) != null) {
+            await save('holiday', {'day': h['day'], 'remove': true});
+          }
+        }),
+      ),
+    heading('Profil dan jadwal'),
+    const Text(
+      'Perubahan berlaku besok jika sudah ada catatan atau sesi ditutup manual.',
+    ),
+    field('Nama sekolah', (v) => name = v, initial: name),
+    field('Administrator', (v) => operatorName = v, initial: operatorName),
+    select(
+      'Zona waktu',
+      {'7': 'WIB · Jakarta', '8': 'WITA · Makassar', '9': 'WIT · Jayapura'},
+      config['zone'].toString(),
+      (v) => setState(() => config['zone'] = int.parse(v)),
+    ),
+    field('Jam masuk', (v) => start = v, initial: start),
+    field(
+      'Toleransi (menit)',
+      (v) => grace = v,
+      initial: grace,
+      type: TextInputType.number,
+    ),
+    field('Penutupan masuk', (v) => close = v, initial: close),
+    field('Jam pulang', (v) => end = v, initial: end),
+    Wrap(
+      spacing: 8,
+      children: [
+        for (final (i, day) in [
+          'Sen',
+          'Sel',
+          'Rab',
+          'Kam',
+          'Jum',
+          'Sab',
+          'Min',
+        ].indexed)
+          FilterChip(
+            label: Text(day),
+            selected: days.contains(i + 1),
+            onSelected: (selected) => setState(() {
+              if (selected) {
+                days.add(i + 1);
+              } else {
+                days.remove(i + 1);
+              }
+            }),
+          ),
+      ],
+    ),
+    ...feedback,
+    primary(
+      'Simpan jadwal',
+      () => save('settings', {
+        'name': name,
+        'operator': operatorName,
+        'zone': config['zone'],
+        'weekdays': days,
+        'start': minutes(start),
+        'close': minutes(close),
+        'end': minutes(end),
+        'grace': int.tryParse(grace),
+      }),
+    ),
+  ]);
+}
 
-  List<int> weekdays = [];
+class Members extends StatefulWidget {
+  const Members(this.s, {this.student, super.key});
+  final School s;
+  final RowData? student;
+  @override
+  State<Members> createState() => _Members();
+}
 
+class _Members extends State<Members> with Task<Members> {
+  List<RowData> members = [], invitations = [];
+  School get s => widget.s;
   @override
   void initState() {
     super.initState();
@@ -214,210 +183,175 @@ class _AcademicPage extends State<AcademicPage> with Task<AcademicPage> {
   }
 
   Future<void> load() async {
-    final config = (await a.settings.get(server)).data();
-
-    year = config?['year'] as String?;
-
-    weekdays = List<int>.from(config?['weekdays'] ?? []);
-
-    years = await a.s.pages(a.years);
-
-    rooms = year == null ? [] : await a.s.pages(a.classes(year!));
-
-    holidays = await a.s.pages(a.holidays);
+    members = rows((await s.call('members'))['items']);
+    invitations = rows((await s.call('invitations'))['items']);
   }
 
-  Future<void> addYear() async {
-    final v = await ask(context, 'Tahun ajaran baru', ['Tahun awal']);
-
-    if (v == null) return;
-
-    await a.createYear(v.first);
-    await load();
-  }
-
-  Future<void> addRoom() async {
-    final selected = year!;
-
-    final v = await ask(context, 'Tambah kelas', ['Kode kelas', 'Nama kelas']);
-
-    if (v == null) return;
-
-    await a.createClass(selected, v[0], v[1]);
-
-    await load();
-  }
-
-  Future<void> editRoom(QueryDocumentSnapshot<RowData> room) async {
-    final v = await ask(
+  Future<void> edit([RowData? member]) async {
+    await visit(
       context,
-      'Ubah nama kelas',
-      ['Nama kelas'],
-      initial: [room.data()['name'] as String],
+      Invitation(s, member: member, student: widget.student),
     );
-
-    if (v == null) return;
-
-    await room.reference.update({'name': label(v.first)});
-
     await load();
   }
 
-  Future<void> addHoliday() async {
-    final now = await a.s.today();
-
-    if (!mounted) return;
-
-    final date = await showDatePicker(
-      context: context,
-      initialDate: DateTime(now.year, now.month, now.day),
-      firstDate: DateTime(now.year - 1),
-      lastDate: DateTime(now.year + 3),
-    );
-
-    if (date == null || !mounted) return;
-
-    final v = await ask(context, 'Hari libur', ['Keterangan']);
-
-    if (v == null) return;
-
-    await a.holidays.doc(dayKey(date)).set({'name': label(v.first)});
-
+  Future<void> change(RowData m, RowData patch) async {
+    if (await ask(context, 'Ubah akses ${m["name"]}?', []) == null) return;
+    await s.call('member', {'uid': m['id'], ...patch});
     await load();
   }
-
-  Future<void> toggleDay(int day) async {
-    final next = [...weekdays];
-
-    if (next.contains(day)) {
-      next.remove(day);
-    } else {
-      next.add(day);
-    }
-
-    if (next.isEmpty) {
-      throw StateError('Pilih minimal satu hari aktif.');
-    }
-
-    next.sort();
-
-    await a.settings.update({'weekdays': next});
-
-    await load();
-  }
-
-  String dayName(int i) =>
-      ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'][i - 1];
 
   @override
-  Widget build(BuildContext context) => PageBody('Akademik', [
-    ...feedback,
-
-    Text('Tahun ajaran', style: Theme.of(context).textTheme.titleLarge),
-
-    action('Tambah tahun ajaran', addYear),
-
-    for (final y in years)
-      ListTile(
-        title: Text(y.id),
-        subtitle: Text(y.id == year ? 'Aktif' : 'Tidak aktif'),
-        trailing: y.id == year
-            ? const Icon(Icons.check_circle, color: brandColor)
-            : TextButton(
-                onPressed: busy
-                    ? null
-                    : () => run(() async {
-                        final ok = await ask(
-                          context,
-                          'Aktifkan tahun ${y.id}?',
-                          [],
-                        );
-
-                        if (ok == null) return;
-
-                        await a.activate(y.id);
-                        await load();
-                      }),
-                child: const Text('Aktifkan'),
-              ),
-      ),
-
-    if (year != null) ...[
-      const Divider(),
-
-      Text('Kelas · $year', style: Theme.of(context).textTheme.titleLarge),
-
-      action('Tambah kelas', addRoom),
-
-      if (rooms.isEmpty) const Text('Belum ada kelas.'),
-
-      for (final r in rooms)
-        ExpansionTile(
-          title: Text(r.data()['name'] as String),
-          subtitle: Text(
-            '${r.id} · '
-            '${r.data()['active'] == true ? 'Aktif' : 'Arsip'}',
-          ),
-          children: [
-            action('Ubah nama', () => editRoom(r)),
-            action(
-              r.data()['active'] == true ? 'Arsipkan' : 'Aktifkan',
-              () async {
-                await r.reference.update({
-                  'active': r.data()['active'] != true,
-                });
-
+  Widget build(BuildContext context) {
+    final pupil = widget.student;
+    return PageBody(pupil == null ? 'Pengguna' : 'Wali siswa', [
+      ...feedback,
+      primary(pupil == null ? 'Undang pengguna' : 'Undang wali', edit),
+      if (pupil == null && invitations.isNotEmpty) ...[
+        heading('Undangan tertunda'),
+        for (final inv in invitations)
+          line(
+            inv['name'],
+            roles[inv['role']]!,
+            tap: () => run(() async {
+              if (await ask(context, 'Batalkan undangan?', []) != null) {
+                await s.call('cancelInvite', {'id': inv['id']});
                 await load();
-              },
-            ),
-          ],
-        ),
-
-      const Divider(),
-
-      Text('Hari sekolah', style: Theme.of(context).textTheme.titleLarge),
-
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (var i = 1; i <= 7; i++)
-            FilterChip(
-              label: Text(dayName(i)),
-              selected: weekdays.contains(i),
-              onSelected: busy ? null : (_) => run(() => toggleDay(i)),
-            ),
-        ],
-      ),
-
-      Text('Hari libur', style: Theme.of(context).textTheme.titleLarge),
-
-      action('Tambah hari libur', addHoliday),
-
-      for (final h in holidays)
-        ListTile(
-          title: Text(h.data()['name'] as String),
-          subtitle: Text(
-            '${h.id.substring(6, 8)}-'
-            '${h.id.substring(4, 6)}-'
-            '${h.id.substring(0, 4)}',
+              }
+            }),
           ),
-          trailing: IconButton(
-            tooltip: 'Hapus hari libur',
-            onPressed: busy
-                ? null
-                : () => run(() async {
-                    final ok = await ask(context, 'Hapus hari libur?', []);
-
-                    if (ok == null) return;
-
-                    await h.reference.delete();
-
-                    await load();
-                  }),
-            icon: const Icon(Icons.delete_outline),
+      ],
+      heading('Anggota'),
+      for (final m in members)
+        if (pupil == null || (m['children'] as List).contains(pupil['nis']))
+          ExpansionTile(
+            title: Text(m['name']),
+            subtitle: Text(
+              '${roles[m["role"]]} · ${m["active"] ? "Aktif" : "Nonaktif"}',
+            ),
+            children: [
+              if (m['owner'])
+                const Text('Pendiri sekolah')
+              else ...[
+                if (m['role'] != 'guardian')
+                  action('Ubah hak akses', () => edit(m)),
+                for (final n in m['children'])
+                  if (pupil == null || pupil['nis'] == n)
+                    action(
+                      'Cabut akses NIS $n',
+                      () => change(m, {'unlink': n}),
+                    ),
+                if (pupil == null)
+                  action(
+                    m['active'] ? 'Nonaktifkan' : 'Aktifkan',
+                    () => change(m, {'active': !m['active']}),
+                  ),
+              ],
+            ],
           ),
+    ]);
+  }
+}
+
+class Invitation extends StatefulWidget {
+  const Invitation(this.s, {this.member, this.student, super.key});
+  final School s;
+  final RowData? member, student;
+  @override
+  State<Invitation> createState() => _Invitation();
+}
+
+class _Invitation extends State<Invitation> with Task<Invitation> {
+  late String role =
+      widget.member?['role'] ?? (widget.student == null ? 'gate' : 'guardian');
+  late String email = widget.student?['parent'] ?? '',
+      nis = widget.student?['nis'] ?? '';
+  String name = '';
+  late bool scan = widget.member?['scan'] ?? false,
+      correct = widget.member?['correct'] ?? false;
+  late Set<String> rooms = Set<String>.from(widget.member?['classes'] ?? []);
+  @override
+  Widget build(BuildContext context) {
+    final edit = widget.member != null;
+    return PageBody(edit ? 'Hak akses' : 'Undangan', [
+      if (!edit) ...[
+        field('Nama pengguna', (v) => name = v.trim()),
+        field(
+          'Email',
+          (v) => email = v.trim(),
+          initial: email,
+          type: TextInputType.emailAddress,
         ),
-    ],
-  ]);
+      ] else
+        heading(widget.member!['name']),
+      if (widget.student == null)
+        select(
+          'Peran',
+          {
+            for (final e in roles.entries)
+              if (e.key != 'super' && (!edit || e.key != 'guardian'))
+                e.key: e.value,
+          },
+          role,
+          (v) => setState(() => role = v),
+        ),
+      if (role == 'guardian')
+        field('NIS anak', (v) => nis = v.trim(), initial: nis),
+      if (role == 'teacher') ...[
+        heading('Kelas guru'),
+        for (final r in widget.s.rooms)
+          Builder(
+            builder: (_) {
+              final key = '${r["year"]}/${r["group"]}';
+              return CheckboxListTile(
+                title: Text(key),
+                value: rooms.contains(key),
+                onChanged: (v) => setState(() {
+                  if (v!) {
+                    rooms.add(key);
+                  } else {
+                    rooms.remove(key);
+                  }
+                }),
+              );
+            },
+          ),
+        SwitchListTile(
+          value: scan,
+          onChanged: (v) => setState(() => scan = v),
+          title: const Text('Izinkan pemindaian'),
+        ),
+        SwitchListTile(
+          value: correct,
+          onChanged: (v) => setState(() => correct = v),
+          title: const Text('Izinkan koreksi'),
+        ),
+      ],
+      ...feedback,
+      primary(edit ? 'Simpan akses' : 'Kirim undangan', () async {
+        if (role == 'admin' &&
+            await ask(context, 'Berikan akses penuh admin sekolah?', []) ==
+                null) {
+          return;
+        }
+        final res = await widget.s.call(edit ? 'member' : 'invite', {
+          'uid': widget.member?['id'],
+          'name': name,
+          'email': email,
+          'role': role,
+          'nis': nis,
+          'scan': scan,
+          'correct': correct,
+          'classes': rooms.toList(),
+        });
+        if (edit) {
+          if (context.mounted) Navigator.pop(context);
+          return;
+        }
+        message = res['sent']
+            ? 'Undangan terkirim. Berlaku selama 48 jam.'
+            : 'Email gagal dikirim. Berikan kode ini langsung kepada pemilik email terverifikasi.\n${res["code"]}';
+      }),
+    ]);
+  }
 }

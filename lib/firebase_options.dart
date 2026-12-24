@@ -2,7 +2,7 @@
 // ignore_for_file: type=lint
 import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+    show defaultTargetPlatform, TargetPlatform;
 
 /// Default [FirebaseOptions] for use with your Firebase apps.
 ///
@@ -16,9 +16,6 @@ import 'package:flutter/foundation.dart'
 /// ```
 class DefaultFirebaseOptions {
   static FirebaseOptions get currentPlatform {
-    if (kIsWeb) {
-      return web;
-    }
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
         return android;
@@ -55,14 +52,5 @@ class DefaultFirebaseOptions {
     messagingSenderId: '546532951119',
     projectId: 'absensi-flutter2402',
     storageBucket: 'absensi-flutter2402.firebasestorage.app',
-  );
-  static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyAJtHfma9X2_sAzY8gyqjeoa9CWl2yor4s',
-    appId: '1:546532951119:web:cc1d9ae329a27b24b4563a',
-    messagingSenderId: '546532951119',
-    projectId: 'absensi-flutter2402',
-    authDomain: 'absensi-flutter2402.firebaseapp.com',
-    storageBucket: 'absensi-flutter2402.firebasestorage.app',
-    measurementId: 'G-KTDN1VMKTX',
   );
 }

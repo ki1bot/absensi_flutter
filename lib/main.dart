@@ -1,412 +1,435 @@
-import 'dart:convert';
+import 'dart:async';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:app_links/app_links.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:flutter/foundation.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import 'firebase_options.dart';
+import 'activation.dart';
+import 'dashboard.dart';
 import 'store.dart';
 import 'ui.dart';
-import 'dashboard.dart';
 
-final auth = FirebaseAuth.instance;
-final prefs = SharedPreferencesAsync();
-
+final inbox = ValueNotifier<RowData?>(null);
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+  final appLinks = AppLinks();
+  try {
+    final firebase = await Firebase.initializeApp();
+    final activationHost = emulator
+        ? 'demo-absensi.invalid'
+        : '${firebase.options.projectId}.web.app';
+    appLinks.uriLinkStream.listen((link) {
+      final key = activationKey(link, trustedHost: activationHost);
+      if (key != null) pendingActivation.value = key;
+    }, onError: (Object _) {});
+    if (emulator) {
+      await auth.useAuthEmulator('10.0.2.2', 9099, automaticHostMapping: false);
+    }
+    if (!emulator) {
+      FirebaseMessaging.onMessageOpenedApp.listen(
+        (message) => inbox.value = message.data,
+      );
+      FirebaseMessaging.instance.getInitialMessage().then((message) {
+        if (message != null) inbox.value = message.data;
+      });
+    }
+    runApp(const AbsensiApp());
+  } catch (_) {
     runApp(
       shell(
-        'unsupported',
+        'error',
         const PageBody('Absensi Siswa', [
-          Text('Aplikasi ini tersedia untuk Android.'),
+          Text('Aplikasi tidak dapat dimulai. Periksa konfigurasi Android.'),
         ]),
       ),
     );
-
-    return;
   }
-
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-
-  FirebaseFirestore.instance.settings = const Settings(
-    persistenceEnabled: false,
-  );
-
-  runApp(const AbsensiApp());
 }
 
-Widget shell(String id, Widget page) => MaterialApp(
+Widget shell(String id, Widget home) => MaterialApp(
   key: ValueKey(id),
   title: 'Absensi Siswa',
   debugShowCheckedModeBanner: false,
   theme: appTheme(),
-  home: page,
+  locale: const Locale('id'),
+  supportedLocales: const [Locale('id')],
+  localizationsDelegates: GlobalMaterialLocalizations.delegates,
+  home: home,
 );
 
 class AbsensiApp extends StatelessWidget {
   const AbsensiApp({super.key});
-
   @override
   Widget build(BuildContext context) => StreamBuilder<User?>(
-    stream: auth.userChanges(),
+    stream: auth.authStateChanges(),
     builder: (_, snap) {
-      if (snap.hasError) {
-        return shell('error', PageBody('Akun', [Text('${snap.error}')]));
-      }
-
       if (snap.connectionState == ConnectionState.waiting) {
         return shell(
           'load',
-          const PageBody('Memuat akun', [LinearProgressIndicator()]),
+          const PageBody('Absensi Siswa', [LinearProgressIndicator()]),
         );
       }
-
       final user = snap.data;
-
-      if (user == null) {
-        return shell('auth', const Account());
-      }
-
-      if (!user.emailVerified) {
-        return shell(user.uid, const Verify());
-      }
-
-      return Lobby(key: ValueKey(user.uid), user: user);
+      return user == null
+          ? shell('start', const ActivationReceiver(child: Account()))
+          : shell(user.uid, const ActivationReceiver(child: Lobby()));
     },
   );
 }
 
+const help = PageBody('Bantuan', [
+  Text(
+    'Paket sekolah',
+    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+  ),
+  Text(
+    'Uji coba 7 hari sejak aktivasi. Paket Standar Rp25.000 per sekolah untuk 30 hari, termasuk kartu QR, absensi, laporan Excel dan notifikasi wali. Perpanjangan melalui verifikasi pembayaran manual.',
+  ),
+  Text(
+    'Akses akun',
+    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+  ),
+  Text(
+    'Buka tautan aktivasi dari email di perangkat ini dalam 15 menit. Kode undangan sekolah berbeda dan berlaku 48 jam. Gunakan alamat email yang diundang dan terima undangan setelah masuk. Hubungi admin sekolah jika akses belum muncul.',
+  ),
+  Text(
+    'Ketentuan dan privasi',
+    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+  ),
+  Text(
+    'Gunakan layanan hanya dengan kewenangan sekolah. Sekolah bertanggung jawab atas dasar pemrosesan data siswa. Identitas, relasi wali dan riwayat digunakan untuk absensi, pelaporan, pemberitahuan serta audit. Token perangkat digunakan untuk notifikasi. Kamera membaca kartu tanpa menyimpan rekaman.',
+  ),
+  Text(
+    'Jaga kerahasiaan kartu dan berkas unduhan. Laporkan kartu hilang kepada admin untuk dicabut. Jika jaringan terputus, periksa hasil di server sebelum mencatat ulang.',
+  ),
+  Text(
+    'Masa layanan berakhir tidak menghapus data secara otomatis. Retensi mengikuti persetujuan dengan sekolah. Sampaikan permintaan akses, koreksi atau penghapusan kepada admin sekolah untuk pemeriksaan dan tindak lanjut dengan pengelola layanan.',
+  ),
+]);
+
 class Account extends StatefulWidget {
   const Account({super.key});
-
   @override
   State<Account> createState() => _Account();
 }
 
 class _Account extends State<Account> with Task<Account> {
-  String email = '';
-  String password = '';
-
-  Future<void> register(bool founder) async {
-    List<String>? info;
-
-    if (founder) {
-      info = await ask(
-        context,
-        'Sekolah baru',
-        ['Nama sekolah', 'Nama admin', 'Jam masuk'],
-        initial: ['', '', '07:00'],
-      );
-
-      if (info == null) return;
-
-      label(info[0]);
-      label(info[1]);
-      minutes(info[2]);
-    }
-
-    final c = await auth.createUserWithEmailAndPassword(
-      email: email.trim(),
-      password: password,
-    );
-
-    if (info != null) {
-      await prefs.setString('draft:${c.user!.uid}', jsonEncode(info));
-    }
-
-    await c.user!.sendEmailVerification();
-  }
-
+  String email = '', password = '';
   @override
   Widget build(BuildContext context) => PageBody('Absensi Siswa', [
-    Text(
-      'Masuk ke akun',
-      style: Theme.of(context).textTheme.headlineSmall
-          ?.copyWith(fontWeight: FontWeight.w700),
+    const Text(
+      'Catat kehadiran di sekolah dan pantau waktu masuk serta pulang anak.',
     ),
-
-    TextField(
-      decoration: const InputDecoration(labelText: 'Email'),
-      keyboardType: TextInputType.emailAddress,
-      autofillHints: const [AutofillHints.email],
-      onChanged: (v) => email = v,
-    ),
-
-    TextField(
-      decoration: const InputDecoration(labelText: 'Kata sandi'),
-      obscureText: true,
-      autofillHints: const [AutofillHints.password],
-      onChanged: (v) => password = v,
-    ),
-
+    heading('Masuk ke akun'),
+    field('Email', (v) => email = v.trim(), type: TextInputType.emailAddress),
+    field('Kata sandi', (v) => password = v, secret: true),
     ...feedback,
-
-    FilledButton(
-      onPressed: busy
-          ? null
-          : () => run(() async {
-              await auth.signInWithEmailAndPassword(
-                email: email.trim(),
-                password: password,
-              );
-            }),
-      child: const Text('Masuk'),
-    ),
-
+    primary('Masuk', () async {
+      if (email.isEmpty || password.isEmpty) {
+        throw const Failure('Isi email dan kata sandi.');
+      }
+      await auth.signInWithEmailAndPassword(email: email, password: password);
+    }),
     TextButton(
-      onPressed: busy
-          ? null
-          : () => run(() async {
-              await auth.sendPasswordResetEmail(email: email.trim());
-
-              message =
-                  'Periksa email untuk melanjutkan '
-                  'pemulihan akun.';
-            }),
+      onPressed: () => visit(context, Registration('reset', email)),
       child: const Text('Reset kata sandi'),
     ),
-
     const Divider(),
-
-    action('Daftarkan sekolah', () => register(true)),
-
-    action('Daftar sebagai petugas atau wali', () => register(false)),
+    action(
+      'Daftarkan sekolah',
+      () => visit(context, Registration('school', email)),
+    ),
+    action(
+      'Daftar sebagai petugas atau wali',
+      () => visit(context, Registration('register', email)),
+    ),
+    TextButton(
+      onPressed: () => visit(context, help),
+      child: const Text('Paket, bantuan dan privasi'),
+    ),
   ], maxWidth: 460);
 }
 
-class Verify extends StatefulWidget {
-  const Verify({super.key});
-
+class Registration extends StatefulWidget {
+  const Registration(this.purpose, this.email, {super.key});
+  final String purpose, email;
   @override
-  State<Verify> createState() => _Verify();
+  State<Registration> createState() => _Registration();
 }
 
-class _Verify extends State<Verify> with Task<Verify> {
+class _Registration extends State<Registration> with Task<Registration> {
+  late String email = widget.email;
+  String name = '', operatorName = '', start = '07:00';
+  bool sent = false, agreed = false;
+  bool get founder => widget.purpose == 'school';
+  Future<void> request() async {
+    if (!email.contains('@')) throw const Failure('Masukkan email yang valid.');
+    if (founder && (!agreed || name.isEmpty || operatorName.isEmpty)) {
+      throw const Failure('Lengkapi data dan setujui ketentuan.');
+    }
+    await api('request', {
+      'purpose': widget.purpose,
+      'email': email,
+      if (founder) ...{
+        'name': name,
+        'operator': operatorName,
+        'start': minutes(start),
+        'agreed': agreed,
+      },
+    });
+    sent = true;
+  }
+
   @override
-  Widget build(BuildContext context) => PageBody('Verifikasi email', [
-    Text(
-      'Buka tautan verifikasi di '
-      '${auth.currentUser?.email}.',
-    ),
+  Widget build(BuildContext context) => PageBody(
+    sent
+        ? 'Verifikasi email'
+        : founder
+        ? 'Daftar sekolah'
+        : widget.purpose == 'reset'
+        ? 'Pulihkan akun'
+        : 'Daftar akun',
+    [
+      if (!sent) ...[
+        if (founder) ...[
+          field('Nama sekolah', (v) => name = v.trim()),
+          field('Nama administrator', (v) => operatorName = v.trim()),
+          field(
+            'Jam masuk',
+            (v) => start = v.trim(),
+            initial: start,
+            hint: '07:00',
+          ),
+        ],
+        field(
+          'Email',
+          (v) => email = v.trim(),
+          initial: email,
+          type: TextInputType.emailAddress,
+        ),
+        if (founder) ...[
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: agreed,
+            onChanged: (v) => setState(() => agreed = v!),
+            title: const Text(
+              'Saya mewakili sekolah dan menyetujui ketentuan layanan.',
+            ),
+          ),
+          TextButton(
+            onPressed: () => visit(context, help),
+            child: const Text('Baca ketentuan layanan'),
+          ),
+        ] else if (widget.purpose == 'register')
+          const Text(
+            'Gunakan email yang diundang sekolah. Masukkan kode undangan setelah aktivasi.',
+          ),
+        ...feedback,
+        primary('Kirim tautan email', request),
+      ] else ...[
+        Text(
+          'Periksa $email dan buka tautan di perangkat yang memasang aplikasi ini. Tautan berlaku 15 menit. Jika akun sudah terdaftar, gunakan pemulihan akun.',
+        ),
+        ...feedback,
+        action('Kirim ulang tautan', request),
+      ],
+    ],
+  );
+}
 
-    ...feedback,
-
-    action('Saya sudah memverifikasi email', () async {
-      await auth.currentUser!.reload();
-
-      await auth.currentUser!.getIdToken(true);
-
-      message = 'Periksa kembali status verifikasi email.';
-    }),
-
-    action(
-      'Kirim ulang email',
-      () => auth.currentUser!.sendEmailVerification(),
-    ),
-
-    action('Keluar', auth.signOut),
-  ]);
+Future<void> logout() async {
+  inbox.value = null;
+  if (!emulator) {
+    try {
+      final messaging = FirebaseMessaging.instance;
+      final token = await messaging.getToken();
+      if (token != null) await api('device', {'token': token, 'remove': true});
+      await messaging.setAutoInitEnabled(false);
+      await messaging.deleteToken();
+    } catch (_) {
+      /* A revoked session must still be able to sign out locally. */
+    }
+  }
+  await auth.signOut();
 }
 
 class Lobby extends StatefulWidget {
-  const Lobby({super.key, required this.user});
-
-  final User user;
-
+  const Lobby({super.key});
   @override
   State<Lobby> createState() => _Lobby();
 }
 
-class _Lobby extends State<Lobby> {
+class _Lobby extends State<Lobby> with Task<Lobby>, WidgetsBindingObserver {
+  Timer? accessTimer;
+  bool checking = false;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) checkAccess();
+  }
+
+  Future<void> checkAccess() async {
+    final selected = school;
+    if (selected == null ||
+        checking ||
+        busy ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    checking = true;
+    try {
+      final available = rows((await api('schools'))['schools']);
+      if (!mounted || school != selected) return;
+      final current = available
+          .where((v) => v['id'] == selected.id)
+          .firstOrNull;
+      if (current == null ||
+          current['role'] != selected.role ||
+          selected.role == 'teacher' &&
+              (selected.info['scan'] != current['scan'] ||
+                  selected.info['correct'] != current['correct'] ||
+                  selected.info['classes'].toString() !=
+                      current['classes'].toString())) {
+        Navigator.popUntil(context, (route) => route.isFirst);
+        setState(() {
+          schools = available;
+          school = null;
+          message = 'Hak akses berubah. Pilih kembali sekolah Anda.';
+        });
+      }
+    } on Failure catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      checking = false;
+    }
+  }
+
+  List<RowData> schools = [];
   School? school;
-
-  Stream<DocumentSnapshot<RowData>>? membership;
-
-  bool loading = true;
-  String error = '';
-
-  String get keyName => 'school:${widget.user.uid}';
-
-  String get draft => 'draft:${widget.user.uid}';
-
   @override
   void initState() {
     super.initState();
-    restore();
+    WidgetsBinding.instance.addObserver(this);
+    accessTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => checkAccess(),
+    );
+    inbox.addListener(openNotification);
+    run(() => load(auto: true));
   }
 
-  Future<void> restore() async {
-    try {
-      await widget.user.getIdToken(true);
+  @override
+  void dispose() {
+    accessTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    inbox.removeListener(openNotification);
+    super.dispose();
+  }
 
-      final saved = await prefs.getString(keyName);
-
-      if (saved != null) {
-        await select(saved);
-      } else {
-        final raw = await prefs.getString(draft);
-
-        if (raw != null) {
-          await found(List<String>.from(jsonDecode(raw) as List));
-        }
-      }
-    } catch (e) {
-      error = e.toString();
-    }
-
-    if (mounted) {
-      setState(() => loading = false);
+  Future<void> load({bool auto = false}) async {
+    schools = rows((await api('schools'))['schools']);
+    if (inbox.value != null) {
+      await routeNotification();
+    } else if (auto && schools.length == 1) {
+      await choose(schools.first);
     }
   }
 
-  Future<void> found(List<String> data) async {
-    final s = School(widget.user.uid);
-
-    await s.create(data[0], data[1], minutes(data[2]));
-
-    await select(s.root.id);
-
-    await prefs.remove(draft);
+  Future<void> choose(RowData item) async {
+    final next = School(item['id'], item);
+    if (next.role != 'super') await next.refresh();
+    school = next;
   }
 
-  Future<void> select(String? id) async {
-    if (id == null) {
-      await prefs.remove(keyName);
-    } else {
-      docId(id);
-
-      await prefs.setString(keyName, id);
+  void openNotification() {
+    if (inbox.value == null || !mounted) return;
+    if (busy) {
+      Future.delayed(const Duration(milliseconds: 300), openNotification);
+      return;
     }
+    Navigator.popUntil(context, (r) => r.isFirst);
+    run(() => load());
+  }
 
-    if (!mounted) return;
-
-    setState(() {
-      school = id == null ? null : School(id);
-
-      membership = school?.members
-          .doc(widget.user.uid)
-          .snapshots(includeMetadataChanges: true);
-    });
+  Future<void> routeNotification() async {
+    final data = inbox.value!;
+    inbox.value = null;
+    final item = schools
+        .where((r) => r['id'] == data['school'] && r['role'] == 'guardian')
+        .firstOrNull;
+    if (item == null) {
+      throw const Failure('Akses pemberitahuan tidak tersedia.');
+    }
+    await choose(item);
+    final detail = await school!.call('open', {'event': data['event']});
+    if (mounted) showChild(context, school!, detail);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (loading) {
-      return shell(
-        'load',
-        const PageBody('Memuat sekolah', [LinearProgressIndicator()]),
-      );
-    }
-
-    Widget setup(String note) => shell(
-      'setup:${school?.root.id}',
-      Setup(note: note, select: select, found: found, uid: widget.user.uid),
-    );
-
     final s = school;
-
-    if (s == null) {
-      return setup(error.isEmpty ? 'Menunggu aktivasi.' : error);
+    if (auth.currentUser?.emailVerified != true) {
+      return PageBody('Verifikasi akun', [
+        const Text(
+          'Gunakan Reset kata sandi untuk memverifikasi alamat email.',
+        ),
+        action('Keluar', logout),
+      ]);
     }
-
-    return StreamBuilder<DocumentSnapshot<RowData>>(
-      key: ValueKey(s.root.id),
-      stream: membership,
-      builder: (_, snap) {
-        final doc = snap.data;
-
-        if (snap.hasError ||
-            doc == null ||
-            doc.metadata.isFromCache ||
-            doc.metadata.hasPendingWrites) {
-          return setup(
-            snap.hasError
-                ? 'Gagal memeriksa akses. ${snap.error}'
-                : 'Menunggu konfirmasi akses dari server.',
-          );
-        }
-
-        final data = doc.data();
-
-        if (data == null || data['active'] != true) {
-          return setup('Menunggu aktivasi di sekolah ${s.root.id}.');
-        }
-
-        final role = data['role'] as String;
-
-        if (!['admin', 'gate', 'guardian'].contains(role)) {
-          return setup('Peran akun belum didukung.');
-        }
-
-        return shell(
-          '${widget.user.uid}/${s.root.id}/$role',
-          Home(s, role, changeSchool: () => select(null)),
-        );
-      },
-    );
-  }
-}
-
-class Setup extends StatefulWidget {
-  const Setup({
-    super.key,
-    required this.note,
-    required this.select,
-    required this.found,
-    required this.uid,
-  });
-
-  final String note;
-  final String uid;
-
-  final Future<void> Function(String?) select;
-
-  final Future<void> Function(List<String>) found;
-
-  @override
-  State<Setup> createState() => _Setup();
-}
-
-class _Setup extends State<Setup> with Task<Setup> {
-  @override
-  Widget build(BuildContext context) => PageBody('Aktivasi sekolah', [
-    SelectableText('UID akun Anda\n${widget.uid}'),
-
-    const Text(
-      'Tunjukkan UID kepada operator sekolah '
-      'untuk penugasan atau tautan anak.',
-    ),
-
-    Text(widget.note),
-
-    ...feedback,
-
-    action('Masukkan ID sekolah', () async {
-      final v = await ask(context, 'Sekolah tujuan', ['ID sekolah']);
-
-      if (v != null) {
-        await widget.select(v.first);
-      }
-    }),
-
-    action('Saya pendiri sekolah', () async {
-      final v = await ask(
-        context,
-        'Lanjutkan pendaftaran',
-        ['Nama sekolah', 'Nama admin', 'Jam masuk'],
-        initial: ['', '', '07:00'],
+    if (s != null) {
+      return Home(
+        s,
+        key: ValueKey(s.id),
+        change: () {
+          setState(() => school = null);
+          run(() => load());
+        },
       );
-
-      if (v != null) {
-        await widget.found(v);
-      }
-    }),
-
-    action('Keluar', auth.signOut),
-  ]);
+    }
+    return PageBody('Pilih sekolah', [
+      Text(auth.currentUser?.email ?? ''),
+      ...feedback,
+      for (final item in schools)
+        line(
+          item['name'],
+          roles[item['role']]!,
+          icon: Icons.school_outlined,
+          tap: () => run(() => choose(item)),
+        ),
+      if (!busy && schools.isEmpty)
+        const Text(
+          'Belum ada sekolah yang dapat dibuka. Terima undangan dari admin atau periksa kembali akses Anda.',
+        ),
+      primary('Terima undangan', () async {
+        final v = await ask(context, 'Undangan sekolah', ['Kode undangan']);
+        if (v == null) return;
+        await api('accept', {'code': v.first});
+        await load(auto: true);
+      }),
+      action('Muat ulang', () => load()),
+      if (schools.isEmpty)
+        action('Daftarkan sekolah', () async {
+          final v = await ask(
+            context,
+            'Daftar dan setujui ketentuan',
+            ['Nama sekolah', 'Administrator', 'Jam masuk'],
+            initial: ['', '', '07:00'],
+          );
+          if (v == null) return;
+          await api('found', {
+            'name': v[0],
+            'operator': v[1],
+            'start': minutes(v[2]),
+            'agreed': true,
+          });
+          await load(auto: true);
+        }),
+      action('Bantuan dan ketentuan', () => visit(context, help)),
+      action('Keluar', logout),
+    ]);
+  }
 }

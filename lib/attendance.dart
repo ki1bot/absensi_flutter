@@ -1,471 +1,646 @@
 import 'dart:async';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:flutter/foundation.dart';
 
 import 'documents.dart';
-import 'office.dart';
 import 'store.dart';
 import 'ui.dart';
 
-Future<DateTime?> chooseDay(
-  BuildContext context,
-  DateTime initial,
-  DateTime today,
-) => showDatePicker(
-  context: context,
-  initialDate: DateTime(initial.year, initial.month, initial.day),
-  firstDate: DateTime(1970),
-  lastDate: DateTime(today.year, today.month, today.day),
-);
-
 class Gate extends StatefulWidget {
-  const Gate(this.s, this.schoolName, {super.key});
-
+  const Gate(this.s, {super.key});
   final School s;
-  final String schoolName;
-
   @override
   State<Gate> createState() => _Gate();
 }
 
 class _Gate extends State<Gate> with Task<Gate> {
-  DateTime? date;
-  final elapsed = Stopwatch();
-  Ref? pending;
-  String? token;
-  String result = '';
-  bool scanning = false;
-
+  final camera = MobileScannerController(formats: [BarcodeFormat.qrCode]);
+  String mode = 'arrival';
+  RowData? pending, result;
+  bool ready = false;
   @override
   void initState() {
     super.initState();
     run(prepare);
   }
 
-  Future<void> prepare() async {
-    scanning = false;
-    result = '';
-    final current = await widget.s.today();
-    date = current;
-    elapsed.reset();
-    elapsed.start();
-
-    final d = (await widget.s.day(current).get(server)).data();
-    if (d?['open'] != true) {
-      throw StateError('Sesi tidak tersedia. Hubungi operator.');
-    }
-    scanning = true;
-  }
-
-  Future<void> showEntry(Ref r, String title) async {
-    final e = (await r.get(server)).data();
-    if (e == null) throw StateError('Catatan belum ditemukan di server.');
-
-    result =
-        '$title\n${e['name']} · NIS ${e['nis']} · Kelas ${e['group']}\n'
-        '${hour(e['at'])} WIB · ${status(e)}';
-    pending = null;
-    token = null;
-  }
-
-  Future<void> read(String value) async {
-    if (!scanning || busy) return;
-
-    await run(() async {
-      scanning = false;
-      token = value;
-
-      try {
-        final now = date!.add(elapsed.elapsed);
-        if (dayKey(now) != dayKey(date!)) {
-          throw StateError('Tanggal berganti. Buka sesi hari ini.');
-        }
-
-        final scan = await widget.s.scan(value, now, (r) => pending = r);
-        await showEntry(
-          scan.entry,
-          scan.first ? 'Masuk tercatat' : 'Sudah tercatat',
-        );
-      } on StateError catch (e) {
-        token = null;
-        pending = null;
-        result = e.message;
-      } catch (_) {
-        result =
-            'Belum terkonfirmasi. Periksa kembali setelah jaringan tersambung.';
-      }
-    });
-  }
-
-  Future<void> recover() async {
-    final ref = pending;
-    if (ref != null) {
-      final d = await ref.get(server);
-      if (d.exists) {
-        await showEntry(ref, 'Tercatat di server');
-        return;
-      }
-    } else if (token != null && RegExp(r'^[a-f0-9]{48}$').hasMatch(token!)) {
-      final c = (await widget.s.cards.doc(token!).get(server)).data();
-      if (c != null) {
-        final r = widget.s
-            .day(date!)
-            .collection('entries')
-            .doc(c['nis'] as String);
-        if ((await r.get(server)).exists) {
-          await showEntry(r, 'Tercatat di server');
-          return;
-        }
-      }
-    }
-
-    pending = null;
-    token = null;
-    result = 'Belum ada catatan yang terkonfirmasi. Periksa sesi, lalu pindai kembali.';
-  }
-
-  @override
-  Widget build(BuildContext context) => PageBody('Scan masuk', [
-    Text(
-      '${widget.schoolName} · ${date == null ? 'Memeriksa sesi' : dateLabel(date!)} WIB',
-    ),
-    ...feedback,
-    if (scanning && !busy)
-      SizedBox(
-        height: 330,
-        child: MobileScanner(
-          onDetect: (capture) {
-            final value = capture.barcodes.firstOrNull?.rawValue;
-            if (value != null) read(value);
-          },
-          errorBuilder: (_, error) => Center(
-            child: Text(
-              'Kamera belum tersedia. Di Pengaturan Android, buka Aplikasi → '
-              'Absensi Siswa → Izin → Kamera, lalu coba lagi.\n${error.errorCode.name}',
-            ),
-          ),
-        ),
-      ),
-    if (result.isNotEmpty)
-      Text(result, style: Theme.of(context).textTheme.titleMedium),
-    if (token != null)
-      action('Periksa catatan dari server', recover)
-    else
-      action(scanning ? 'Coba lagi kamera' : 'Siapkan pemindai', prepare),
-  ]);
-}
-
-class Family extends StatefulWidget {
-  const Family(this.s, {super.key});
-
-  final School s;
-
-  @override
-  State<Family> createState() => _Family();
-}
-
-class _Family extends State<Family> with WidgetsBindingObserver {
-  DateTime? today;
-  DateTime? selected;
-  String? child;
-  String failure = '';
-  Timer? midnight;
-  int generation = 0;
-  bool follow = true;
-
-  late final links = widget.s
-      .children(widget.s.uid)
-      .orderBy(FieldPath.documentId)
-      .snapshots(includeMetadataChanges: true);
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    refresh();
-  }
-
   @override
   void dispose() {
-    generation++;
-    midnight?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
+    camera.dispose();
     super.dispose();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      refresh();
-    } else {
-      generation++;
-      midnight?.cancel();
-      setState(() => today = null);
+  Future<void> prepare() async {
+    ready = false;
+    result = null;
+    pending = null;
+    await widget.s.refresh();
+    final s = widget.s.info;
+    if (s['scan'] != true) {
+      throw const Failure('Hak pemindaian tidak aktif.');
+    }
+    if (s['remaining'] == 0) {
+      throw const Failure('Langganan berakhir. Hubungi admin sekolah.');
+    }
+    if (!s['session']['academic']) {
+      throw const Failure('Hari ini di luar kalender sekolah.');
+    }
+    if (s["session"]["checkout"] == true) mode = "departure";
+    ready = true;
+  }
+
+  Future<void> send() async {
+    try {
+      result = await widget.s.call('scan', pending!);
+      pending = null;
+    } on Failure catch (e) {
+      if (!e.uncertain) pending = null;
+      rethrow;
     }
   }
 
-  Future<void> refresh() async {
-    final id = ++generation;
-    try {
-      final d = await widget.s.today();
-      if (!mounted || id != generation) return;
-
-      setState(() {
-        today = d;
-        if (follow || selected == null) selected = d;
-        failure = '';
-      });
-
-      midnight?.cancel();
-      midnight = Timer(
-        DateTime.utc(d.year, d.month, d.day + 1).difference(d),
-        refresh,
-      );
-    } catch (_) {
-      if (mounted && id == generation) {
-        setState(() {
-          today = null;
-          failure = 'Koneksi terputus.';
-        });
-      }
+  void read(BarcodeCapture capture) {
+    final code = capture.barcodes.firstOrNull?.rawValue;
+    if (!mounted ||
+        !ready ||
+        busy ||
+        code == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
     }
+    ready = false;
+    pending = {
+      'day': widget.s.today,
+      'token': code,
+      'request': requestId(),
+      'mode': mode,
+    };
+    run(send);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (today == null) {
-      return PageBody('Anak saya', [
-        Text(failure.isEmpty ? 'Menunggu waktu server.' : failure),
-        TextButton(onPressed: refresh, child: const Text('Muat ulang')),
-      ]);
-    }
-
-    return StreamBuilder<QuerySnapshot<RowData>>(
-      stream: links,
-      builder: (_, snap) {
-        final data = snap.data;
-        if (snap.hasError ||
-            data == null ||
-            data.metadata.isFromCache ||
-            data.metadata.hasPendingWrites) {
-          return const PageBody('Anak saya', [
-            Text('Akses atau koneksi belum terkonfirmasi.'),
-          ]);
-        }
-
-        final docs = data.docs;
-        final current =
-            docs.where((v) => v.id == child).firstOrNull ?? docs.firstOrNull;
-
-        return PageBody('Anak saya', [
-          if (current == null)
-            const Text('Belum ada anak tertaut. Hubungi operator.'),
-          for (final d in docs)
-            ListTile(
-              title: Text('${d.data()['name']} · ${d.id}'),
-              selected: d.id == current?.id,
-              onTap: () => setState(() => child = d.id),
+    final row = result?['row'];
+    final arrival = mode == 'arrival';
+    final session = widget.s.info['session'];
+    final open = session[arrival ? 'open' : 'checkout'] == true;
+    return PageBody('Pindai kartu', [
+      Text('${widget.s.info['name']} · ${dateLabel(widget.s.today)}'),
+      Wrap(
+        spacing: 8,
+        children: [
+          for (final entry in {
+            'arrival': 'Masuk',
+            'departure': 'Pulang',
+          }.entries)
+            ChoiceChip(
+              label: Text(entry.value),
+              selected: mode == entry.key,
+              onSelected: !ready || busy
+                  ? null
+                  : (_) => setState(() => mode = entry.key),
             ),
-          TextButton(
-            onPressed: () async {
-              final d = await chooseDay(context, selected!, today!);
-              if (mounted && d != null) {
-                setState(() {
-                  selected = d;
-                  follow = false;
-                });
-              }
-            },
-            child: Text('Riwayat · ${dateLabel(selected!)}'),
-          ),
-          TextButton(
-            onPressed: () {
-              follow = true;
-              refresh();
-            },
-            child: const Text('Hari ini'),
-          ),
-          if (current != null)
-            EntryCard(
-              key: ValueKey('${current.id}/${dayKey(selected!)}'),
-              ref: widget.s
-                  .day(selected!)
-                  .collection('entries')
-                  .doc(current.id),
-              link: current.data(),
+        ],
+      ),
+      if (busy)
+        Text(
+          pending == null ? 'Memeriksa sesi…' : 'Memeriksa kartu di server…',
+        ),
+      ...feedback,
+      if (ready && open) ...[
+        const Text('Terhubung ke server · Arahkan kamera ke QR siswa.'),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: SizedBox(
+            height: 320,
+            child: MobileScanner(
+              controller: camera,
+              onDetect: read,
+              overlayBuilder: (_, constraints) => Center(
+                child: IgnorePointer(
+                  child: Container(
+                    width: 212,
+                    height: 212,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.white, width: 2),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              errorBuilder: (_, error) => const Center(
+                child: Text(
+                  'Kamera tidak tersedia. Buka Pengaturan Android → Aplikasi → Absensi Siswa → Izin → Kamera, lalu buka kembali pemindai.',
+                ),
+              ),
             ),
-        ]);
-      },
-    );
+          ),
+        ),
+        ValueListenableBuilder(
+          valueListenable: camera,
+          builder: (_, state, _) => state.torchState == TorchState.unavailable
+              ? const SizedBox.shrink()
+              : action(
+                  state.torchState == TorchState.on
+                      ? 'Matikan senter'
+                      : 'Nyalakan senter',
+                  () async {
+                    await camera.toggleTorch();
+                  },
+                ),
+        ),
+      ] else if (ready)
+        Text(
+          arrival
+              ? 'Sesi masuk ditutup.'
+              : 'Sesi pulang dimulai pukul ${minuteLabel(widget.s.info['current']['end'])}.',
+        ),
+      if (row != null)
+        Semantics(
+          liveRegion: true,
+          child: Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  result!['duplicate']
+                      ? Icons.info_outline
+                      : Icons.check_circle,
+                  color: brandColor,
+                ),
+                heading(
+                  '${arrival ? "Masuk" : "Pulang"} ${result!['duplicate'] ? "sudah tercatat" : "berhasil"} · ${row[mode]}',
+                ),
+                Text('${row['name']} · ${row['group']}'),
+                Text('NIS ${row["nis"]} · ${row["status"]}'),
+              ],
+            ),
+          ),
+        ),
+      if (!busy && (!ready || !open))
+        primary(
+          pending != null
+              ? 'Periksa kembali di server'
+              : row != null
+              ? 'Pindai berikutnya'
+              : 'Periksa sesi',
+          pending != null ? send : prepare,
+        ),
+    ]);
   }
 }
 
-class EntryCard extends StatefulWidget {
-  const EntryCard({super.key, required this.ref, required this.link});
-
-  final Ref ref;
-  final RowData link;
-
-  @override
-  State<EntryCard> createState() => _EntryCard();
+const statuses = [
+  'Tepat waktu',
+  'Terlambat',
+  'Menunggu',
+  'Izin',
+  'Sakit',
+  'Alpa',
+];
+Map<String, int> totals(List<RowData> list) => {
+  for (final status in statuses)
+    status: list.where((e) => e['status'] == status).length,
+  'Pulang': list.where((e) => e['departure'] != '').length,
+};
+String percent(int n, int d) =>
+    d == 0 ? '—' : '${(n / d * 100).toStringAsFixed(1)}%';
+Widget stats(List<RowData> list, int active) {
+  final count = totals(list), late = count['Terlambat']!;
+  final present = count['Tepat waktu']! + late;
+  return Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Kehadiran · $active siswa aktif',
+          style: const TextStyle(color: Color(0xff52636a)),
+        ),
+        Text(
+          percent(present, list.length),
+          style: const TextStyle(
+            fontSize: 32,
+            fontWeight: FontWeight.bold,
+            color: brandColor,
+          ),
+        ),
+        Text('$present dari ${list.length} jadwal hadir'),
+        Text('Tingkat keterlambatan ${percent(late, present)}'),
+        const SizedBox(height: 16),
+        const Divider(),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, c) {
+            final columns =
+                c.maxWidth >= 300 * MediaQuery.textScalerOf(context).scale(1)
+                ? 3
+                : 2;
+            return Wrap(
+              runSpacing: 12,
+              children: [
+                for (final e in count.entries)
+                  SizedBox(
+                    width: c.maxWidth / columns,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${e.value}',
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(e.key),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    ),
+  );
 }
 
-class _EntryCard extends State<EntryCard> {
-  late final stream = widget.ref.snapshots(includeMetadataChanges: true);
-
-  @override
-  Widget build(
-    BuildContext context,
-  ) => StreamBuilder<DocumentSnapshot<RowData>>(
-    stream: stream,
-    builder: (_, snap) {
-      final d = snap.data;
-      if (snap.hasError ||
-          d == null ||
-          d.metadata.isFromCache ||
-          d.metadata.hasPendingWrites) {
-        return const Text(
-          'Koneksi atau akses terputus. Status terkini belum tersedia.',
-        );
-      }
-
-      final e = d.data();
-      if (e == null) {
-        return Text(
-          '${widget.link['name']} · ${widget.link['group']} · Belum tercatat',
-        );
-      }
-
-      return ExpansionTile(
-        title: Text('Masuk pukul ${hour(e['at'])} WIB'),
-        children: [
-          Text(
-            '${e['name']} · ${e['nis']} · Kelas ${e['group']} · ${status(e)}',
-          ),
-        ],
-      );
-    },
+Widget attendanceLine(RowData r, {VoidCallback? tap}) {
+  final status = r['status'];
+  final (icon, color) = switch (status) {
+    'Tepat waktu' => (Icons.check_circle_outline, const Color(0xff17623d)),
+    'Terlambat' => (Icons.schedule, const Color(0xff8a5100)),
+    'Alpa' => (Icons.cancel_outlined, const Color(0xffa52626)),
+    _ => (Icons.event_note_outlined, brandColor),
+  };
+  return Column(
+    children: [
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon, color: color),
+        title: Text(r['name']),
+        subtitle: Text(
+          '${r['group']} · ${r['nis']} · ${dateLabel(r['day'])}\n$status · ${zone(r['zone'])}\nMasuk ${r['arrival'] == '' ? '—' : r['arrival']}   Pulang ${r['departure'] == '' ? '—' : r['departure']}',
+        ),
+        onTap: tap,
+        trailing: tap == null ? null : const Icon(Icons.chevron_right),
+      ),
+      const Divider(),
+    ],
   );
 }
 
 class Report extends StatefulWidget {
-  const Report(this.s, {super.key});
-
+  const Report(
+    this.s, {
+    this.dashboard = false,
+    this.nis,
+    this.day,
+    this.period = false,
+    super.key,
+  });
   final School s;
-
+  final bool dashboard, period;
+  final String? nis, day;
   @override
   State<Report> createState() => _Report();
 }
 
 class _Report extends State<Report> with Task<Report> {
-  DateTime? date;
-  DateTime? now;
-  List<RowData> entries = [];
-  List<RowData> missing = [];
-  String group = '';
-  bool ready = false;
-  bool sessionExists = false;
-
+  School get s => widget.s;
+  late String day = widget.day ?? s.today;
+  late String period = widget.period ? 'month' : 'day';
+  String group = '', status = '', query = '';
+  int active = 0, limit = 40;
+  List<RowData> data = [], children = [];
+  Timer? timer;
+  RowData session = {};
+  bool get overview => !s.guardian && !s.officer;
   @override
   void initState() {
     super.initState();
     run(load);
+    if (widget.dashboard) {
+      timer = Timer.periodic(Duration(seconds: s.guardian ? 30 : 90), (_) {
+        if (ModalRoute.of(context)?.isCurrent == true &&
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed) {
+          run(load);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  RowData range() {
+    final d = DateTime.parse(day), today = DateTime.parse(s.today);
+    final from = switch (period) {
+      'week' => d.subtract(Duration(days: d.weekday - 1)),
+      'month' => DateTime(d.year, d.month),
+      _ => d,
+    };
+    final to = switch (period) {
+      'week' => from.add(const Duration(days: 6)),
+      'month' => DateTime(d.year, d.month + 1, 0),
+      _ => d,
+    };
+    return {
+      'from': iso(from),
+      'to': iso(to.isAfter(today) ? today : to),
+      if (group.isNotEmpty) 'group': group,
+      if (widget.nis != null) 'nis': widget.nis,
+    };
   }
 
   Future<void> load() async {
-    ready = false;
-    now = await widget.s.today();
-    date ??= now;
+    children = [];
+    data = [];
+    session = {};
+    limit = 40;
+    final today = s.today;
+    await s.refresh();
+    if (widget.dashboard && day == today) day = s.today;
+    final result = await s.call('report', range());
+    data = rows(result['rows']);
+    children = rows(result['children']);
+    active = result['active'];
+    session = result['session'];
+  }
 
-    final ref = widget.s.day(date!);
-    sessionExists = (await ref.get(server)).exists;
-    entries = (await widget.s.pages(ref.collection('entries')))
-        .map((d) => d.data())
-        .toList();
-    entries.sort((a, b) => (a['at'] as Timestamp).compareTo(b['at']));
-
-    missing = [];
-    if (dayKey(date!) == dayKey(now!)) {
-      final ids = entries.map((e) => e['nis']).toSet();
-      missing =
-          (await widget.s.pages(
-                widget.s.students.where('active', isEqualTo: true),
-              ))
-              .where((d) => !ids.contains(d.id))
-              .map((d) => {...d.data(), 'nis': d.id})
-              .toList();
+  Future<void> detail(RowData r) async {
+    if (s.info['correct'] == true) {
+      await visit(context, Correct(s, r));
+    } else {
+      await visit(
+        context,
+        Report(s, nis: r['nis'], day: r['day'], period: true),
+      );
     }
-    ready = true;
+    if (mounted) await load();
+  }
+
+  List<RowData> filter(List<RowData> list) => list
+      .where(
+        (r) =>
+            (status == '' || r['status'] == status) &&
+            '${r["name"]} ${r["nis"]}'.toLowerCase().contains(query),
+      )
+      .toList();
+  Future<void> export() async {
+    final verified = filter(rows((await s.call('report', range()))['rows']));
+    if (verified.isEmpty) {
+      throw const Failure('Tidak ada baris untuk diekspor.');
+    }
+    final bytes = await compute(workbook, [
+      [
+        'Tanggal',
+        'NIS',
+        'Nama',
+        'Kelas',
+        'Tahun ajaran',
+        'Zona',
+        'Masuk',
+        'Pulang',
+        'Status',
+      ],
+      for (final r in verified)
+        [
+          for (final k in ['day', 'nis', 'name', 'group', 'year'])
+            r[k] as String,
+          zone(r['zone']),
+          r['arrival'] as String,
+          r['departure'] as String,
+          r['status'] as String,
+        ],
+    ]);
+    await saveBytes('Absensi-${range()["from"]}-${range()["to"]}.xlsx', bytes);
+    message = 'Laporan disimpan.';
   }
 
   @override
   Widget build(BuildContext context) {
-    final rows = entries
-        .where((e) => group.isEmpty || e['group'] == group)
-        .toList();
-    final absent = missing
-        .where((e) => group.isEmpty || e['group'] == group)
-        .toList();
-    final onTime = rows.where((e) => timely(e['at'], e['cut'])).length;
-
-    return PageBody('Rekap masuk', [
-      ...feedback,
-      action('Muat ulang', load),
-      if (date != null)
-        action('Tanggal · ${dateLabel(date!)}', () async {
-          final d = await chooseDay(context, date!, now!);
-          if (d != null) {
-            date = d;
-            await load();
-          }
-        }),
-      TextField(
-        decoration: const InputDecoration(
-          labelText: 'Filter kelas (kosong = semua)',
-        ),
-        onChanged: (v) => setState(() => group = v.trim()),
-      ),
-      if (ready && !busy) ...[
-        if (!sessionExists) const Text('Sesi belum dibuka untuk tanggal ini.'),
-        Text(
-          'Tepat waktu $onTime · Terlambat ${rows.length - onTime} · Total ${rows.length}',
-        ),
-        action('Simpan rekap Excel', () async {
-          final data = workbook([
-            ['Tanggal', 'NIS', 'Nama', 'Kelas', 'Jam masuk WIB', 'Status'],
-            for (final e in rows)
-              [
-                dateLabel(date!),
-                e['nis'],
-                e['name'],
-                e['group'],
-                hour(e['at']),
-                status(e),
-              ],
-          ]);
-          final suffix = safeName(group.isEmpty ? 'semua' : group);
-          await saveBytes('rekap-${dayKey(date!)}-$suffix.xlsx', data);
-        }),
-        for (final e in rows)
-          ListTile(
-            title: Text('${e['nis']} · ${e['name']}'),
-            subtitle: Text(
-              '${e['group']} · ${hour(e['at'])} WIB · ${status(e)}',
+    final dash = widget.dashboard;
+    final list = dash && overview
+        ? data
+              .where((r) => r['arrival'] != '' || r['departure'] != '')
+              .take(6)
+              .toList()
+        : filter(data);
+    final info = s.info;
+    final span = range();
+    final filters = {
+      '': 'Semua kelas',
+      for (final r in s.rooms) r['group'] as String: r['group'] as String,
+    };
+    return PageBody(
+      dash
+          ? 'Beranda'
+          : widget.nis != null
+          ? 'Riwayat siswa'
+          : widget.period
+          ? 'Laporan'
+          : 'Kehadiran',
+      [
+        if (dash) ...[
+          heading(info['name']),
+          Text(
+            '${roles[s.role]} · ${dateLabel(day)} · ${zone(info['current']['zone'])}',
+          ),
+          if (!s.guardian)
+            Text(
+              session['academic'] != true
+                  ? 'Tidak ada sesi hari ini'
+                  : session['open'] == true
+                  ? 'Masuk dibuka hingga ${minuteLabel(info['current']['close'])}'
+                  : session['checkout'] == true
+                  ? 'Sesi pulang dibuka'
+                  : 'Sesi masuk ditutup',
             ),
+          if (s.admin && info['remaining'] <= 3)
+            Text(
+              'Layanan tersisa ${info["remaining"]} hari. Buka Akun → Langganan untuk memperpanjang.',
+            ),
+          if (s.admin && info['current']['year'] == '')
+            const Text(
+              'Buka Akun → Akademik untuk mengaktifkan tahun ajaran dan menambah kelas.',
+            ),
+          if (info['scan'] == true)
+            primary('Pindai kartu', () async {
+              await visit(context, Gate(s));
+              if (mounted) await load();
+            }),
+        ],
+        ...feedback,
+        if (!dash && !s.officer)
+          select(
+            'Periode',
+            {'day': 'Harian', 'week': 'Mingguan', 'month': 'Bulanan'},
+            period,
+            (v) {
+              if (!busy) {
+                run(() async {
+                  period = v;
+                  await load();
+                });
+              }
+            },
           ),
-        if (dayKey(date!) == dayKey(now!))
-          ExpansionTile(
-            title: Text('Belum tercatat hari ini · ${absent.length}'),
-            children: [
-              for (final e in absent)
-                ListTile(
-                  title: Text('${e['nis']} · ${e['name']} · ${e['group']}'),
-                ),
-            ],
+        if (!dash || overview)
+          action(
+            span['from'] == span['to']
+                ? 'Tanggal · ${dateLabel(day)}'
+                : '${dateLabel(span["from"])} – ${dateLabel(span["to"])}',
+            () async {
+              final d = await pickDay(context, day, s.today);
+              if (d != null) {
+                day = d;
+                await load();
+              }
+            },
           ),
+        if (overview && widget.nis == null)
+          select('Kelas', filters, group, (v) {
+            if (!busy) {
+              run(() async {
+                group = v;
+                await load();
+              });
+            }
+          }),
+        if (overview && session.isNotEmpty) stats(data, active),
+        if (s.officer) Text('${data.length} siswa dipindai oleh Anda'),
+        if (!dash && !s.officer) ...[
+          field(
+            'Nama atau NIS',
+            (v) => setState(() => query = v.trim().toLowerCase()),
+          ),
+          select(
+            'Status',
+            {'': 'Semua status', for (final v in statuses) v: v},
+            status,
+            (v) => setState(() => status = v),
+          ),
+          if (overview && list.isNotEmpty) primary('Ekspor Excel', export),
+          if (info['correct'] == true)
+            const Text(
+              'Pilih siswa untuk mencatat manual atau mengoreksi absensi.',
+            ),
+        ],
+        if (dash) heading(s.guardian ? 'Anak saya' : 'Aktivitas terbaru'),
+        if (dash && s.guardian)
+          for (final child in children.where(
+            (p) => !data.any((r) => r['nis'] == p['nis']),
+          ))
+            line(
+              child['name'],
+              'Kelas ${child['group']} · Tidak ada jadwal',
+              tap: () => run(() => detail({...child, 'day': day})),
+            ),
+        if (list.isEmpty && !busy && (!dash || children.isEmpty))
+          Text(
+            s.guardian
+                ? 'Belum ada jadwal atau anak terhubung pada periode ini.'
+                : 'Belum ada catatan yang sesuai.',
+          ),
+        for (final r in list.take(limit))
+          attendanceLine(
+            r,
+            tap:
+                busy ||
+                    s.officer ||
+                    widget.nis != null && info['correct'] != true
+                ? null
+                : () => run(() => detail(r)),
+          ),
+        if (list.length > limit)
+          action('Tampilkan lagi', () async {
+            limit += 40;
+          }),
+        if (s.admin && dash && day == s.today && session['open'] == true)
+          action('Tutup sesi masuk', () async {
+            if (await ask(
+                  context,
+                  'Tutup dan tetapkan alpa untuk siswa yang belum hadir?',
+                  [],
+                ) ==
+                null) {
+              return;
+            }
+            await s.call('close');
+            await load();
+          }),
       ],
-    ]);
+      actions: [
+        IconButton(
+          tooltip: 'Muat ulang',
+          onPressed: busy ? null : () => run(load),
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+    );
   }
+}
+
+class Correct extends StatefulWidget {
+  const Correct(this.s, this.row, {super.key});
+  final School s;
+  final RowData row;
+  @override
+  State<Correct> createState() => _Correct();
+}
+
+class _Correct extends State<Correct> with Task<Correct> {
+  late final r = widget.row;
+  String status = 'Hadir', reason = '';
+  late String arrival = short(r['arrival']), departure = short(r['departure']);
+  String short(String t) => t.isEmpty ? '' : t.substring(0, 5);
+  @override
+  Widget build(BuildContext context) => PageBody('Koreksi', [
+    attendanceLine(r),
+    select(
+      'Catatan baru',
+      {
+        'Hadir': 'Hadir',
+        'Izin': 'Izin',
+        'Sakit': 'Sakit',
+        'Kosong': 'Batalkan catatan',
+        if (widget.s.admin) 'Pulang saja': 'Pulang tanpa masuk',
+      },
+      status,
+      (v) => setState(() => status = v),
+    ),
+    if (status == 'Hadir')
+      field('Masuk (HH:MM)', (v) => arrival = v, initial: arrival),
+    if (['Hadir', 'Pulang saja'].contains(status))
+      field('Pulang (HH:MM)', (v) => departure = v, initial: departure),
+    field('Alasan wajib', (v) => reason = v.trim()),
+    ...feedback,
+    primary('Simpan koreksi', () async {
+      if (reason.isEmpty) throw const Failure('Isi alasan perubahan.');
+      final patch = {
+        'day': r['day'],
+        'nis': r['nis'],
+        'rev': r['rev'],
+        'status': status,
+        'arrival': status == 'Hadir' ? minutes(arrival) : null,
+        'departure':
+            ['Hadir', 'Pulang saja'].contains(status) && departure.isNotEmpty
+            ? minutes(departure)
+            : null,
+        'reason': reason,
+      };
+      if (await ask(context, 'Simpan perubahan ke riwayat audit?', []) ==
+          null) {
+        return;
+      }
+      await widget.s.call('correct', patch);
+      if (context.mounted) Navigator.pop(context);
+    }),
+  ]);
 }

@@ -51,3 +51,15 @@ app.*.map.json
 node_modules/
 
 /android/build/
+
+functions/.env*
+functions/.secret*
+.firebase/
+*.jks
+*.keystore
+android/key.properties
+/android/.kotlin/
+
+# Environment-specific Android configuration and generated link association
+/android/app/src/staging/google-services.json
+/hosting/.well-known/assetlinks.json

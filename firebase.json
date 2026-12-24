@@ -1,1 +1,79 @@
-{"firestore":{"rules":"firestore.rules"},"emulators":{"firestore":{"port":8080},"ui":{"enabled":false}},"flutter":{"platforms":{"android":{"default":{"projectId":"absensi-flutter2402","appId":"1:546532951119:android:4c5a251df2f1f973b4563a","fileOutput":"android/app/google-services.json"}},"dart":{"lib/firebase_options.dart":{"projectId":"absensi-flutter2402","configurations":{"android":"1:546532951119:android:4c5a251df2f1f973b4563a","web":"1:546532951119:web:cc1d9ae329a27b24b4563a"}}}}}}
+{
+  "firestore": {
+    "indexes": "firestore.indexes.json",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8080
+    },
+    "ui": {
+      "enabled": false
+    },
+    "auth": {
+      "port": 9099
+    },
+    "functions": {
+      "port": 5001
+    },
+    "hosting": {
+      "port": 5000
+    }
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "absensi-flutter2402",
+          "appId": "1:546532951119:android:4c5a251df2f1f973b4563a",
+          "fileOutput": "android/app/google-services.json"
+        }
+      }
+    }
+  },
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs22",
+    "ignore": [
+      "node_modules",
+      ".env*",
+      "test",
+      "*.log"
+    ]
+  },
+  "hosting": {
+    "public": "hosting",
+    "ignore": [
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "/account/complete",
+        "destination": "/complete.html"
+      }
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
+          },
+          {
+            "key": "Referrer-Policy",
+            "value": "no-referrer"
+          },
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          },
+          {
+            "key": "Content-Security-Policy",
+            "value": "default-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
+          }
+        ]
+      }
+    ]
+  }
+}

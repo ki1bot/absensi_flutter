@@ -5,18 +5,37 @@ import 'package:file_picker/file_picker.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'package:printing/printing.dart';
+import 'package:archive/archive.dart';
+
 import 'store.dart';
 
 typedef ImportRow = ({
   int line,
   String nis,
+  String nisn,
+  String parent,
   String name,
   String group,
   String kind,
   String reason,
 });
 
-List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
+List<ImportRow> preview(
+  Uint8List bytes,
+  Map<String, RowData> existing, {
+  Set<String>? groups,
+  String? year,
+}) {
+  if (bytes.length > 5 * 1024 * 1024) {
+    throw const FormatException('Batas ukuran berkas 5 MB.');
+  }
+  final archive = ZipDecoder().decodeBytes(bytes);
+  if (archive.length > 300 ||
+      archive.fold<int>(0, (s, f) => s + f.size) > 25 * 1024 * 1024 ||
+      archive.findFile('xl/workbook.xml') == null) {
+    throw const FormatException('Struktur XLSX tidak didukung.');
+  }
   final book = x.Excel.decodeBytes(bytes);
   if (book.tables.isEmpty) {
     throw const FormatException('Lembar pertama tidak ditemukan.');
@@ -28,7 +47,13 @@ List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
   String text(x.Data? c) =>
       c?.value is x.TextCellValue ? c!.value.toString().trim() : '';
 
-  final headers = rows.first.map((c) => text(c).toLowerCase()).toList();
+  final headers = rows.first
+      .map(
+        (c) => text(c).toLowerCase() == 'nama siswa'
+            ? 'nama'
+            : text(c).toLowerCase(),
+      )
+      .toList();
   final columns = ['nis', 'nama', 'kelas'].map((h) {
     if (headers.where((v) => v == h).length != 1) {
       throw FormatException('Kolom $h wajib ada tepat satu kali pada baris 1.');
@@ -36,6 +61,14 @@ List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
     return headers.indexOf(h);
   }).toList();
 
+  for (final h in ['nisn', 'email orang tua']) {
+    if (headers.where((v) => v == h).length > 1) {
+      throw FormatException('Kolom $h ganda.');
+    }
+  }
+  if (rows.length > 5001) {
+    throw const FormatException('Maksimal 5.000 baris per berkas.');
+  }
   final result = <ImportRow>[];
   final seen = <String, int>{};
 
@@ -50,6 +83,13 @@ List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
         .toList();
     final [n, name, group] = values;
 
+    x.Data? cell(String key) {
+      final j = headers.indexOf(key);
+      return j < 0 || j >= cells.length ? null : cells[j];
+    }
+
+    final nisn = text(cell('nisn')),
+        parent = text(cell('email orang tua')).toLowerCase();
     var reason = '';
     var kind = 'Baru';
 
@@ -61,13 +101,37 @@ List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
       reason = 'Nama dan kelas wajib berupa teks 1–140 karakter.';
     }
 
+    if (reason.isEmpty) {
+      if (groups != null && !groups.contains(group)) {
+        reason = 'Kode kelas tidak aktif.';
+      } else if (cell('nisn')?.value != null &&
+              !RegExp(r'^(\d{10})?$').hasMatch(nisn) ||
+          cell('nisn')?.value != null &&
+              cell('nisn')?.value is! x.TextCellValue) {
+        reason = 'NISN harus berupa teks 10 digit.';
+      } else if ((cell('email orang tua')?.value != null &&
+              cell('email orang tua')?.value is! x.TextCellValue) ||
+          parent.isNotEmpty &&
+              (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(parent) ||
+                  parent.length > 254)) {
+        reason = 'Email wali tidak valid.';
+      }
+    }
     seen.putIfAbsent(n, () => i + 1);
 
     if (reason.isNotEmpty) {
       kind = 'Tidak valid';
     } else if (existing.containsKey(n)) {
       final old = existing[n]!;
-      kind = old['name'] == name && old['group'] == group
+      kind =
+          old['name'] == name &&
+              old['group'] == group &&
+              (old['parent'] ?? '') == parent &&
+              (old['nisn'] ?? '') == nisn &&
+              (year == null ||
+                  old['year'] == year &&
+                      old['active'] == true &&
+                      old['token'] != null)
           ? 'Identik'
           : 'Konflik';
       if (kind == 'Konflik') {
@@ -78,6 +142,8 @@ List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
     result.add((
       line: i + 1,
       nis: n,
+      nisn: nisn,
+      parent: parent,
       name: name,
       group: group,
       kind: kind,
@@ -87,54 +153,13 @@ List<ImportRow> preview(Uint8List bytes, Map<String, RowData> existing) {
   return result;
 }
 
-Future<void> writeImport(
-  School school,
-  List<ImportRow> rows,
-  void Function(int) progress,
-) async {
-  if (rows.any((r) => r.kind != 'Baru' && r.kind != 'Identik')) {
-    throw StateError('Selesaikan semua kesalahan pratinjau.');
-  }
-
-  var done = 0;
-  while (done < rows.length) {
-    final batch = rows.skip(done).take(8).toList();
-
-    await school.db.runTransaction((tx) async {
-      final fresh = <ImportRow>[];
-
-      for (final r in batch) {
-        final p = (await tx.get(school.students.doc(r.nis))).data();
-        if (p == null) {
-          fresh.add(r);
-        } else if (p['name'] != r.name || p['group'] != r.group) {
-          throw StateError(
-            'Konflik pada baris ${r.line}, NIS ${r.nis}. Periksa ulang.',
-          );
-        }
-      }
-
-      for (final r in fresh) {
-        tx.set(school.students.doc(r.nis), {
-          'name': r.name,
-          'group': r.group,
-          'active': true,
-          'token': null,
-        });
-      }
-    });
-
-    done += batch.length;
-    progress(done);
-  }
-}
-
 Future<void> saveBytes(String filename, Uint8List data) async {
-  await FilePicker.platform.saveFile(
+  final path = await FilePicker.platform.saveFile(
     dialogTitle: 'Simpan di perangkat',
     fileName: filename,
     bytes: data,
   );
+  if (path == null) throw const Failure("Penyimpanan dibatalkan.");
 }
 
 Uint8List workbook(List<List<String>> rows) {
@@ -148,8 +173,12 @@ Uint8List workbook(List<List<String>> rows) {
   return Uint8List.fromList(book.encode()!);
 }
 
-Future<void> saveCards(List<RowData> cards, String filename) async {
-  if (cards.isEmpty) throw StateError('Tidak ada kartu untuk dicetak.');
+Future<void> saveCards(
+  List<RowData> cards,
+  String filename, {
+  bool printNow = false,
+}) async {
+  if (cards.isEmpty) throw const Failure('Tidak ada kartu untuk dicetak.');
 
   final pdf = pw.Document();
   for (var i = 0; i < cards.length; i += 6) {
@@ -191,5 +220,16 @@ Future<void> saveCards(List<RowData> cards, String filename) async {
     );
   }
 
-  await saveBytes(filename, await pdf.save());
+  final bytes = await pdf.save();
+  if (printNow) {
+    final done = await Printing.layoutPdf(
+      name: filename,
+      onLayout: (_) async => bytes,
+    );
+    if (!done) {
+      throw const Failure('Cetak dibatalkan atau layanan tidak tersedia.');
+    }
+  } else {
+    await saveBytes(filename, bytes);
+  }
 }

@@ -1,41 +1,26 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
+import 'attendance.dart';
 import 'academic.dart';
 import 'documents.dart';
 import 'store.dart';
 import 'ui.dart';
 
-class Office extends StatefulWidget {
-  const Office(this.s, this.tab, {super.key});
-
+class Students extends StatefulWidget {
+  const Students(this.s, {super.key});
   final School s;
-  final String tab;
-
   @override
-  State<Office> createState() => _Office();
+  State<Students> createState() => _Students();
 }
 
-class _Office extends State<Office> with Task<Office> {
+class _Students extends State<Students> with Task<Students> {
   School get s => widget.s;
-
-  bool get pupils => widget.tab == 'Siswa';
-
-  late final academic = Academic(s);
-
-  List<QueryDocumentSnapshot<RowData>> docs = [];
-
-  List<ImportRow>? rows;
-
-  String? importYear;
-
-  int confirmed = 0;
-
-  String filter = '';
-  String statusFilter = 'Semua';
-  String? classFilter;
-
+  String query = '', group = '', status = '';
+  List<RowData> people = [];
+  int limit = 50;
   @override
   void initState() {
     super.initState();
@@ -43,475 +28,391 @@ class _Office extends State<Office> with Task<Office> {
   }
 
   Future<void> load() async {
-    final data = await s.pages(pupils ? s.students : s.members);
-
-    if (mounted) {
-      setState(() => docs = data);
-    }
+    people = [];
+    await s.refresh();
+    people = await s.students();
+    people.sort((a, b) => a['name'].compareTo(b['name']));
   }
 
-  Future<String> requireYear() async {
-    final year = await academic.activeYear();
-
-    if (year == null) {
-      throw StateError('Aktifkan tahun ajaran di menu Akademik.');
-    }
-
-    return year;
+  List<RowData> filtered() => people
+      .where(
+        (p) =>
+            (group == '' || p['group'] == group) &&
+            (status == '' || p['active'].toString() == status) &&
+            '${p['name']} ${p['nis']}'.toLowerCase().contains(query),
+      )
+      .toList();
+  Future<void> open(Widget page) async {
+    await visit(context, page);
+    if (mounted) await load();
   }
 
-  Future<String?> chooseClass(String year) async {
-    final classes = await academic.available(year);
-
-    if (classes.isEmpty) {
-      throw StateError('Tambahkan kelas aktif terlebih dahulu.');
-    }
-
-    if (!mounted) return null;
-
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Pilih kelas aktif'),
-        children: [
-          for (final c in classes.entries)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, c.key),
-              child: Text('${c.key} · ${c.value['name']}'),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> studentForm([QueryDocumentSnapshot<RowData>? p]) async {
-    final year = await requireYear();
-    final group = await chooseClass(year);
-
-    if (group == null || !mounted) return;
-
-    final profile = p == null
-        ? null
-        : (await academic.profiles.doc(p.id).get(server)).data();
-
-    if (!mounted) return;
-
-    final data = p?.data();
-
-    final v = await ask(
-      context,
-      p == null ? 'Tambah siswa · $group' : 'Ubah siswa · $group',
-      [
-        if (p == null) 'NIS',
-        'Nama lengkap',
-        'NISN (opsional)',
-        'Jenis kelamin L/P (opsional)',
-      ],
-      initial: [
-        if (p == null) '',
-        data?['name'] as String? ?? '',
-        profile?['nisn'] as String? ?? '',
-        profile?['gender'] as String? ?? '',
-      ],
-    );
-
-    if (v == null) return;
-
-    final i = p == null ? 1 : 0;
-
-    await academic.saveStudent(
-      nis: p?.id ?? v.first,
-      name: v[i],
-      year: year,
-      group: group,
-      nisn: v[i + 1],
-      gender: v[i + 2].toUpperCase(),
-      create: p == null,
-    );
-
+  Future<void> save(bool printNow) async {
     await load();
-  }
-
-  Future<void> pick() async {
-    rows = null;
-    confirmed = 0;
-    importYear = null;
-
-    final year = await requireYear();
-
-    final classes = await academic.available(year);
-
-    if (classes.isEmpty) {
-      throw StateError('Belum ada kelas aktif.');
+    final cards = filtered()
+        .where((p) => p['active'] && p['token'] != null)
+        .toList();
+    if (!mounted ||
+        await ask(
+              context,
+              '${printNow ? 'Cetak' : 'Simpan'} ${cards.length} kartu? Jaga kerahasiaan berkas.',
+              [],
+            ) ==
+            null) {
+      return;
     }
-
-    final file = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['xlsx'],
-      withData: true,
-    );
-
-    if (file == null) return;
-
-    await load();
-
-    if (!mounted) return;
-
-    final bytes = file.files.single.bytes;
-
-    if (bytes == null) {
-      throw StateError('Berkas tidak dapat dibaca.');
-    }
-
-    final existing = {for (final d in docs) d.id: d.data()};
-
-    rows = preview(bytes, existing).map((r) {
-      final oldYear = existing[r.nis]?['year'];
-
-      if (r.kind != 'Tidak valid' && !classes.containsKey(r.group)) {
-        return (
-          line: r.line,
-          nis: r.nis,
-          name: r.name,
-          group: r.group,
-          kind: 'Tidak valid',
-          reason: 'Kode kelas tidak aktif pada $year.',
-        );
-      }
-
-      if (r.kind == 'Identik' && oldYear != null && oldYear != year) {
-        return (
-          line: r.line,
-          nis: r.nis,
-          name: r.name,
-          group: r.group,
-          kind: 'Konflik',
-          reason: 'Pindahkan siswa melalui Ubah data.',
-        );
-      }
-
-      return r;
-    }).toList();
-
-    importYear = year;
-  }
-
-  Future<void> commit() async {
-    await academic.importStudents(importYear!, rows!, (n) {
-      if (mounted) {
-        setState(() => confirmed = n);
-      }
-    });
-
-    if (!mounted) return;
-
-    rows = null;
-
-    message = '$confirmed baris dikonfirmasi server.';
-
-    await load();
-  }
-
-  Future<void> card(String n, bool replace) async {
-    if (replace) {
-      final yes = await ask(context, 'Ganti dan nonaktifkan kartu lama?', []);
-
-      if (yes == null) return;
-    }
-
-    final p = await s.issue(n, replace: replace);
-
-    await saveCards([p], 'kartu-$n.pdf');
-
-    await load();
-  }
-
-  Future<void> groupCards() async {
-    final year = await requireYear();
-
-    final group = await chooseClass(year);
-
-    if (group == null) return;
-
-    final data = await s.pages(s.students.where('group', isEqualTo: group));
-
-    final cards = <RowData>[];
-
-    for (final p in data.where(
-      (d) => d.data()['active'] == true && d.data()['year'] == year,
-    )) {
-      cards.add(await s.issue(p.id));
-    }
-
-    await saveCards(cards, 'kartu-$year-${safeName(group)}.pdf');
-
-    await load();
-  }
-
-  Future<void> access(String role) async {
-    final v = await ask(
-      context,
-      'Aktifkan ${role == 'gate' ? 'petugas' : 'wali'}',
-      [
-        'UID yang sudah diverifikasi bersama pemilik',
-        'Nama',
-        if (role == 'guardian') 'NIS anak',
-      ],
-    );
-
-    if (v == null) return;
-
-    await s.grant(v[0], v[1], role, role == 'guardian' ? v[2] : '');
-
-    await load();
-  }
-
-  Future<void> toggle(QueryDocumentSnapshot<RowData> p) async {
-    final active = p.data()['active'] == true;
-
-    final ok = await ask(
-      context,
-      active ? 'Nonaktifkan pengguna ini?' : 'Aktifkan kembali?',
-      [],
-    );
-
-    if (ok == null) return;
-
-    await p.reference.update({'active': !active});
-
-    await load();
-  }
-
-  Future<void> unlink(String uid) async {
-    final links = await s.pages(s.children(uid));
-
-    if (!mounted) return;
-
-    final n = await showDialog<String>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: Text(
-          links.isEmpty ? 'Belum ada tautan' : 'Pilih tautan untuk dicabut',
-        ),
-        children: [
-          for (final d in links)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, d.id),
-              child: Text('${d.id} · ${d.data()['name']}'),
-            ),
-        ],
-      ),
-    );
-
-    if (n != null) {
-      await s.children(uid).doc(n).delete();
-    }
+    await saveCards(cards, 'Kartu-${s.today}.pdf', printNow: printNow);
+    message = 'Kartu selesai diproses.';
   }
 
   @override
   Widget build(BuildContext context) {
-    final groups =
-        docs
-            .map((d) => d.data()['group'] as String?)
-            .whereType<String>()
-            .toSet()
-            .toList()
-          ..sort();
-
-    final list = docs.where((d) {
-      final data = d.data();
-
-      final match = [
-        d.id,
-        data['name'],
-        data['group'],
-        data['year'],
-      ].join(' ').toLowerCase().contains(filter.toLowerCase());
-
-      return match &&
-          (classFilter == null || data['group'] == classFilter) &&
-          (statusFilter == 'Semua' ||
-              (data['active'] == true) == (statusFilter == 'Aktif'));
-    }).toList();
-
-    final imports = rows;
-
-    return PageBody(widget.tab, [
-      ...feedback,
-
-      if (pupils) ...[
-        FilledButton.icon(
-          onPressed: busy ? null : () => run(() => studentForm()),
-          icon: const Icon(Icons.person_add_outlined),
-          label: const Text('Tambah siswa'),
-        ),
-
-        action('Impor Excel', pick),
-
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            action(
-              'Templat Excel',
-              () => saveBytes(
-                'templat-siswa.xlsx',
-                workbook([
-                  ['NIS', 'Nama', 'Kelas'],
-                ]),
-              ),
-            ),
-
-            action('Kartu satu kelas', groupCards),
-          ],
-        ),
-
-        if (imports != null)
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Impor $importYear'),
-
-                Text(
-                  '${imports.length} baris · '
-                  '$confirmed dikonfirmasi',
-                ),
-
-                for (final k in ['Baru', 'Identik', 'Konflik', 'Tidak valid'])
-                  Text('$k: ${imports.where((r) => r.kind == k).length}'),
-
-                ExpansionTile(
-                  title: const Text('Rincian'),
-                  children: [
-                    for (final r in imports.take(50))
-                      ListTile(
-                        title: Text('${r.nis} · ${r.name}'),
-                        subtitle: Text(
-                          '${r.group} · '
-                          '${r.kind} ${r.reason}',
-                        ),
-                      ),
-
-                    if (imports.length > 50)
-                      const Text('50 baris pertama ditampilkan.'),
-                  ],
-                ),
-
-                action(
-                  'Ekspor rincian validasi',
-                  () => saveBytes(
-                    'validasi.xlsx',
-                    workbook([
-                      ['Baris', 'NIS', 'Nama', 'Kelas', 'Status', 'Keterangan'],
-                      for (final r in imports)
-                        ['${r.line}', r.nis, r.name, r.group, r.kind, r.reason],
-                    ]),
-                  ),
-                ),
-
-                if (imports.isNotEmpty &&
-                    imports.every((r) => ['Baru', 'Identik'].contains(r.kind)))
-                  action('Konfirmasi impor', commit),
-              ],
-            ),
-          ),
-      ] else ...[
-        action('Aktifkan petugas', () => access('gate')),
-
-        action('Aktifkan wali atau tambah anak', () => access('guardian')),
-      ],
-
-      TextField(
-        decoration: const InputDecoration(
-          prefixIcon: Icon(Icons.search),
-          labelText: 'Cari nama atau ID',
-        ),
-        onChanged: (v) => setState(() => filter = v),
-      ),
-
-      if (pupils)
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ChoiceChip(
-              label: const Text('Semua kelas'),
-              selected: classFilter == null,
-              onSelected: (_) => setState(() => classFilter = null),
-            ),
-
-            for (final c in groups)
-              ChoiceChip(
-                label: Text(c),
-                selected: classFilter == c,
-                onSelected: (_) => setState(() => classFilter = c),
-              ),
-          ],
-        ),
-
-      Wrap(
-        spacing: 8,
-        children: [
-          for (final value in ['Semua', 'Aktif', 'Nonaktif'])
-            ChoiceChip(
-              label: Text(value),
-              selected: statusFilter == value,
-              onSelected: (_) => setState(() => statusFilter = value),
-            ),
+    final list = filtered();
+    return PageBody(
+      'Siswa',
+      [
+        ...feedback,
+        if (s.admin) ...[
+          primary('Tambah siswa', () => open(StudentForm(s))),
+          action('Impor Excel', () => open(ImportPage(s))),
         ],
-      ),
-
-      Row(
-        children: [
-          Expanded(child: Text('${list.length} data')),
-
-          IconButton(
-            tooltip: 'Muat ulang',
-            onPressed: busy ? null : () => run(load),
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-
-      for (final p in list)
-        ExpansionTile(
-          key: ValueKey(p.id),
-
-          title: Text(p.data()['name'] as String),
-
-          subtitle: Text(
-            '${p.id} · '
-            '${p.data()['group'] ?? p.data()['role']} · '
-            '${p.data()['active'] == true ? 'Aktif' : 'Nonaktif'}'
-            '${pupils ? ' · ${p.data()['year'] ?? 'Belum dimigrasi'}' : ''}',
-          ),
-
-          children: [
-            if (pupils) ...[
-              action('Ubah data / pindah kelas', () => studentForm(p)),
-
-              if (p.data()['active'] == true) ...[
-                action('Terbitkan atau cetak kartu', () => card(p.id, false)),
-
-                if (p.data()['token'] != null)
-                  action('Ganti kartu', () => card(p.id, true)),
-              ],
+        field(
+          'Cari nama atau NIS',
+          (v) => setState(() => query = v.trim().toLowerCase()),
+        ),
+        select(
+          'Kelas',
+          {
+            '': 'Semua kelas',
+            for (final r in s.rooms) r['group'] as String: r['group'] as String,
+          },
+          group,
+          (v) => setState(() => group = v),
+        ),
+        select(
+          'Status',
+          {'': 'Semua status', 'true': 'Aktif', 'false': 'Arsip'},
+          status,
+          (v) => setState(() => status = v),
+        ),
+        if (s.admin && list.isNotEmpty)
+          ExpansionTile(
+            title: const Text('Kartu QR sesuai filter'),
+            children: [
+              action('Simpan PDF', () => save(false)),
+              action('Cetak kartu', () => save(true)),
             ],
-
-            if (pupils || p.id != s.root.id)
-              action(
-                p.data()['active'] == true ? 'Nonaktifkan' : 'Aktifkan kembali',
-                () => toggle(p),
+          ),
+        heading('${list.length} siswa'),
+        if (!busy && list.isEmpty) const Text('Tidak ada siswa yang sesuai.'),
+        for (final p in list.take(limit))
+          line(
+            p['name'],
+            '${p["nis"]} · ${p["group"]} · ${p["active"] ? 'Aktif' : 'Arsip'}',
+            tap: () => run(
+              () => open(
+                s.admin
+                    ? StudentForm(s, p: p)
+                    : Report(s, nis: p['nis'], period: true),
               ),
-
-            if (!pupils && p.data()['role'] == 'guardian')
-              action('Cabut tautan anak', () => unlink(p.id)),
-          ],
+            ),
+          ),
+        if (list.length > limit)
+          action('Tampilkan lagi', () async {
+            limit += 50;
+          }),
+      ],
+      actions: [
+        IconButton(
+          tooltip: 'Muat ulang',
+          onPressed: busy ? null : () => run(load),
+          icon: const Icon(Icons.refresh),
         ),
+      ],
+    );
+  }
+}
+
+class StudentForm extends StatefulWidget {
+  const StudentForm(this.s, {this.p, super.key});
+  final School s;
+  final RowData? p;
+  @override
+  State<StudentForm> createState() => _StudentForm();
+}
+
+class _StudentForm extends State<StudentForm> with Task<StudentForm> {
+  School get s => widget.s;
+  late final p = widget.p;
+  late String name = p?['name'] ?? '',
+      nis = p?['nis'] ?? '',
+      nisn = p?['nisn'] ?? '',
+      group = p?['group'] ?? '',
+      gender = p?['gender'] ?? '',
+      parent = p?['parent'] ?? '';
+  late bool active = p?['active'] ?? true;
+  Future<void> card(String kind) async {
+    if (await ask(
+          context,
+          kind == 'replace'
+              ? 'Terbitkan QR baru dan batalkan kartu lama?'
+              : 'Cabut kartu ini?',
+          [],
+        ) ==
+        null) {
+      return;
+    }
+    await s.call('card', {'kind': kind, 'nis': nis, 'rev': p!['rev']});
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final year = s.info['current']['year'];
+    final rooms = {
+      for (final r in s.rooms)
+        if (r['active'] && r['year'] == year)
+          r['group'] as String: '${r["group"]} · ${r["name"]}',
+    };
+    return PageBody(p == null ? 'Tambah siswa' : 'Detail siswa', [
+      if (p == null)
+        field('NIS', (v) => nis = v.trim(), type: TextInputType.number)
+      else
+        heading('NIS $nis'),
+      field('Nama lengkap', (v) => name = v.trim(), initial: name),
+      field('NISN (opsional)', (v) => nisn = v.trim(), initial: nisn),
+      select(
+        'Jenis kelamin',
+        {'': 'Tidak diisi', 'L': 'Laki-laki', 'P': 'Perempuan'},
+        gender,
+        (v) => setState(() => gender = v),
+      ),
+      if (rooms.isEmpty)
+        const Text('Aktifkan tahun ajaran dan kelas di menu Akademik.')
+      else
+        select('Kelas · $year', rooms, group, (v) => setState(() => group = v)),
+      field('Email wali (opsional)', (v) => parent = v.trim(), initial: parent),
+      if (p != null)
+        SwitchListTile(
+          value: active,
+          onChanged: (v) => setState(() => active = v),
+          title: const Text('Siswa aktif'),
+        ),
+      ...feedback,
+      primary('Simpan siswa', () async {
+        if (!rooms.containsKey(group)) {
+          throw const Failure('Pilih kelas aktif.');
+        }
+        if (!active &&
+            p?['active'] == true &&
+            await ask(context, 'Arsipkan siswa dan cabut kartu?', []) == null) {
+          return;
+        }
+        await s.call(p == null ? 'import' : 'edit', {
+          'single': true,
+          'rev': p?['rev'],
+          'year': year,
+          'active': active,
+          'rows': [
+            {
+              'name': name,
+              'nis': nis,
+              'group': group,
+              'nisn': nisn,
+              'gender': gender,
+              'parent': parent,
+            },
+          ],
+        });
+        if (context.mounted) Navigator.pop(context);
+      }),
+      if (p != null) ...[
+        action(
+          'Riwayat absensi',
+          () => visit(context, Report(s, nis: nis, period: true)),
+        ),
+        action(
+          'Wali dan undangan',
+          () => visit(context, Members(s, student: p)),
+        ),
+        if (p!['active']) ...[
+          heading('Kartu QR'),
+          if (p!['token'] != null) ...[
+            Center(
+              child: QrImageView(
+                data: p!['token'],
+                size: 208,
+                backgroundColor: Colors.white,
+                semanticsLabel: 'Kartu siswa $nis',
+              ),
+            ),
+            action('Simpan PDF kartu', () async {
+              final current = (await s.students()).firstWhere(
+                (e) => e['nis'] == nis,
+              );
+              if (current['token'] != p!['token']) {
+                throw const Failure('Kartu berubah. Muat ulang siswa.');
+              }
+              await saveCards([current], 'Kartu.pdf');
+            }),
+            action('Cabut kartu', () => card('revoke')),
+          ],
+          action('Terbitkan QR baru', () => card('replace')),
+        ],
+      ],
     ]);
   }
 }
 
-String safeName(String value) =>
-    value.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+const template = ['NIS', 'NISN', 'Nama Siswa', 'Kelas', 'Email Orang Tua'];
+
+class ImportPage extends StatefulWidget {
+  const ImportPage(this.s, {super.key});
+  final School s;
+  @override
+  State<ImportPage> createState() => _ImportPage();
+}
+
+class _ImportPage extends State<ImportPage> with Task<ImportPage> {
+  List<ImportRow> previewRows = [];
+  int done = 0, limit = 50;
+  String year = '', summary = '';
+  School get s => widget.s;
+  Future<void> pick() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['xlsx'],
+      withData: true,
+    );
+    if (picked == null) return;
+    final f = picked.files.single;
+    previewRows = [];
+    done = 0;
+    summary = '';
+    if (f.size > 5 * 1024 * 1024 ||
+        !f.name.toLowerCase().endsWith('.xlsx') ||
+        f.bytes == null) {
+      throw const Failure('Pilih berkas .xlsx maksimal 5 MB.');
+    }
+    await s.refresh();
+    year = s.info['current']['year'];
+    final groups = {
+      for (final r in s.rooms)
+        if (r['year'] == year && r['active']) r['group'] as String,
+    };
+    if (groups.isEmpty) {
+      throw const Failure('Siapkan tahun ajaran dan kelas aktif dahulu.');
+    }
+    final existing = {
+      for (final p in await s.students()) p['nis'] as String: p,
+    };
+    final bytes = f.bytes!;
+    try {
+      previewRows = await IsolatePreview.read(bytes, existing, groups, year);
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const Failure(
+        'Berkas rusak atau bukan XLSX yang didukung. Gunakan templat.',
+      );
+    }
+    if (previewRows.isEmpty) {
+      throw const Failure('Tidak ada data pada lembar pertama.');
+    }
+  }
+
+  Future<void> save() async {
+    if (await ask(
+          context,
+          'Impor ${previewRows.length} baris ke $year? Pastikan sekolah berwenang mengolah data ini.',
+          [],
+        ) ==
+        null) {
+      return;
+    }
+    var created = 0;
+    done = 0;
+    while (done < previewRows.length) {
+      final chunk = previewRows.skip(done).take(125).toList();
+      final result = await s.call('import', {
+        'year': year,
+        'rows': [
+          for (final r in chunk)
+            {
+              'name': r.name,
+              'group': r.group,
+              'nis': r.nis,
+              'nisn': r.nisn,
+              'parent': r.parent,
+            },
+        ],
+      });
+      created += result['created'] as int;
+      done += chunk.length;
+      if (mounted) setState(() {});
+    }
+    summary =
+        '$done baris diproses · $created siswa baru · ${done - created} identik. Kartu aktif tersedia di menu Siswa. Undang wali setelah memeriksa email.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final invalid = previewRows.where((r) => r.reason.isNotEmpty).toList();
+    return PageBody('Impor siswa', [
+      const Text(
+        'Isi NIS dan NISN sebagai teks agar nol awal tersimpan. Gunakan kode kelas aktif. NISN dan email wali boleh kosong.',
+      ),
+      action(
+        'Unduh templat',
+        () => saveBytes('Templat-siswa.xlsx', workbook([template])),
+      ),
+      primary('Pilih berkas Excel', pick),
+      ...feedback,
+      if (done > 0 && summary.isEmpty)
+        Text(
+          '$done baris dikonfirmasi. Jika terputus, ulangi berkas yang sama.',
+        ),
+      if (summary.isNotEmpty)
+        Text(summary)
+      else if (previewRows.isNotEmpty) ...[
+        heading(
+          '${previewRows.length - invalid.length} valid · ${invalid.length} bermasalah',
+        ),
+        if (invalid.isEmpty)
+          primary('Konfirmasi impor', save)
+        else
+          action(
+            'Unduh laporan kesalahan',
+            () => saveBytes(
+              'Kesalahan.xlsx',
+              workbook([
+                ['Baris', 'NIS', 'Masalah'],
+                for (final r in invalid) ['${r.line}', r.nis, r.reason],
+              ]),
+            ),
+          ),
+        for (final r in previewRows.take(limit))
+          line(
+            '${r.line}. ${r.name} · ${r.group}',
+            '${r.nis} · ${r.kind} ${r.reason}',
+          ),
+        if (limit < previewRows.length)
+          action('Tampilkan lagi', () async {
+            limit += 50;
+          }),
+      ],
+    ]);
+  }
+}
+
+class IsolatePreview {
+  static Future<List<ImportRow>> read(
+    Uint8List bytes,
+    Map<String, RowData> existing,
+    Set<String> groups,
+    String year,
+  ) => compute(
+    (Uint8List data) => preview(data, existing, groups: groups, year: year),
+    bytes,
+  );
+}
