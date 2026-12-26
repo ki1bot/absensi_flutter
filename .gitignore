@@ -1,66 +1,56 @@
-# Miscellaneous
 *.md
-*.vscode
+!/README.md
+
 *.class
 *.log
 *.pyc
 *.swp
+*.iml
+*.ipr
+*.iws
+*.jks
+*.keystore
+*.vscode
+
 .DS_Store
 .atom/
 .build/
 .buildlog/
-.history
+.history/
 .svn/
 .swiftpm/
 migrate_working_dir/
 
-# IntelliJ related
-*.iml
-*.ipr
-*.iws
 .idea/
+.vscode/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
 **/doc/api/
 **/ios/Flutter/.last_build_id
+
 .dart_tool/
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
-/build/
-/coverage/
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-# Widget Preview related
 .widget_preview/
 
+build/
+coverage/
 node_modules/
 
+app.*.symbols
+app.*.map.json
+
+/android/app/debug/
+/android/app/profile/
+/android/app/release/
 /android/build/
+/android/.kotlin/
+/android/key.properties
 
 functions/.env*
 functions/.secret*
-.firebase/
-*.jks
-*.keystore
-android/key.properties
-/android/.kotlin/
 
-# Environment-specific Android configuration and generated link association
+.firebase/
+
 /android/app/src/staging/google-services.json
 /hosting/.well-known/assetlinks.json
