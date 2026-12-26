@@ -12,13 +12,25 @@ void main() {
   ) async {
     await tester.pumpWidget(const MaterialApp(home: Account()));
 
-    for (final text in [
-      'Masuk',
-      'Daftarkan sekolah',
-      'Daftar sebagai petugas atau wali',
-      'Reset kata sandi',
+    expect(find.text('Masuk'), findsOneWidget);
+    expect(find.text('Reset kata sandi'), findsOneWidget);
+    for (final (label, screen) in [
+      ('Daftarkan sekolah', 'Daftar sekolah'),
+      ('Daftar sebagai petugas atau wali', 'Daftar akun'),
     ]) {
-      expect(find.text(text), findsOneWidget);
+      final target = find.text(label);
+      await tester.scrollUntilVisible(
+        target,
+        140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(find.text(screen), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
     }
   });
 

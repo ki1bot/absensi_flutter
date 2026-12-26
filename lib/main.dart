@@ -119,31 +119,60 @@ class _Account extends State<Account> with Task<Account> {
   String email = '', password = '';
   @override
   Widget build(BuildContext context) => PageBody('Absensi Siswa', [
-    const Text(
-      'Catat kehadiran di sekolah dan pantau waktu masuk serta pulang anak.',
-    ),
     heading('Masuk ke akun'),
-    field('Email', (v) => email = v.trim(), type: TextInputType.emailAddress),
-    field('Kata sandi', (v) => password = v, secret: true),
-    ...feedback,
-    primary('Masuk', () async {
-      if (email.isEmpty || password.isEmpty) {
-        throw const Failure('Isi email dan kata sandi.');
-      }
-      await auth.signInWithEmailAndPassword(email: email, password: password);
-    }),
-    TextButton(
-      onPressed: () => visit(context, Registration('reset', email)),
-      child: const Text('Reset kata sandi'),
+    const Text('Catat kehadiran sekolah dan pantau waktu masuk serta pulang.'),
+    Panel(
+      child: AutofillGroup(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            field(
+              'Email',
+              (v) => email = v.trim(),
+              type: TextInputType.emailAddress,
+              autofillHints: const [AutofillHints.username, AutofillHints.email],
+            ),
+            const SizedBox(height: 16),
+            field(
+              'Kata sandi',
+              (v) => password = v,
+              secret: true,
+              autofillHints: const [AutofillHints.password],
+            ),
+            for (final widget in feedback)
+              Padding(padding: const EdgeInsets.only(top: 12), child: widget),
+            const SizedBox(height: 20),
+            primary('Masuk', () async {
+              if (email.isEmpty || password.isEmpty) {
+                throw const Failure('Isi email dan kata sandi.');
+              }
+              await auth.signInWithEmailAndPassword(
+                email: email,
+                password: password,
+              );
+            }, icon: Icons.login),
+            TextButton(
+              onPressed: busy
+                  ? null
+                  : () => visit(context, Registration('reset', email)),
+              child: const Text('Reset kata sandi'),
+            ),
+          ],
+        ),
+      ),
     ),
-    const Divider(),
-    action(
+    heading('Pendaftaran'),
+    line(
       'Daftarkan sekolah',
-      () => visit(context, Registration('school', email)),
+      'Untuk administrator sekolah',
+      icon: Icons.school_outlined,
+      tap: busy ? null : () => visit(context, Registration('school', email)),
     ),
-    action(
+    line(
       'Daftar sebagai petugas atau wali',
-      () => visit(context, Registration('register', email)),
+      'Gunakan email undangan sekolah',
+      icon: Icons.person_add_alt_outlined,
+      tap: busy ? null : () => visit(context, Registration('register', email)),
     ),
     TextButton(
       onPressed: () => visit(context, help),
@@ -227,10 +256,15 @@ class _Registration extends State<Registration> with Task<Registration> {
             'Gunakan email yang diundang sekolah. Masukkan kode undangan setelah aktivasi.',
           ),
         ...feedback,
-        primary('Kirim tautan email', request),
+        primary('Kirim tautan email', request, icon: Icons.mail_outline),
       ] else ...[
+        const InlineNotice(
+          'Periksa kotak masuk email.',
+          icon: Icons.mark_email_unread_outlined,
+          live: true,
+        ),
         Text(
-          'Periksa $email dan buka tautan di perangkat yang memasang aplikasi ini. Tautan berlaku 15 menit. Jika akun sudah terdaftar, gunakan pemulihan akun.',
+          'Buka tautan untuk $email di perangkat yang memasang aplikasi ini. Tautan berlaku 15 menit. Jika akun sudah terdaftar, gunakan pemulihan akun.',
         ),
         ...feedback,
         action('Kirim ulang tautan', request),

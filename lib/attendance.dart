@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -84,55 +85,97 @@ class _Gate extends State<Gate> with Task<Gate> {
   Widget build(BuildContext context) {
     final row = result?['row'];
     final arrival = mode == 'arrival';
+    final modeLabel = arrival ? 'Masuk' : 'Pulang';
     final session = widget.s.info['session'];
     final open = session[arrival ? 'open' : 'checkout'] == true;
     return PageBody('Pindai kartu', [
-      Text('${widget.s.info['name']} · ${dateLabel(widget.s.today)}'),
-      Wrap(
-        spacing: 8,
-        children: [
-          for (final entry in {
-            'arrival': 'Masuk',
-            'departure': 'Pulang',
-          }.entries)
-            ChoiceChip(
-              label: Text(entry.value),
-              selected: mode == entry.key,
-              onSelected: !ready || busy
-                  ? null
-                  : (_) => setState(() => mode = entry.key),
+      Panel(
+        padding: 16,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.s.info['name'],
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-        ],
+            Text(dateLabel(widget.s.today)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final entry in {
+                  'arrival': 'Masuk',
+                  'departure': 'Pulang',
+                }.entries)
+                  ChoiceChip(
+                    label: Text(entry.value),
+                    selected: mode == entry.key,
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
+                    onSelected: !ready || busy
+                        ? null
+                        : (_) => setState(() => mode = entry.key),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
       if (busy)
-        Text(
+        InlineNotice(
           pending == null ? 'Memeriksa sesi…' : 'Memeriksa kartu di server…',
+          live: true,
         ),
       ...feedback,
       if (ready && open) ...[
-        const Text('Terhubung ke server · Arahkan kamera ke QR siswa.'),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: SizedBox(
-            height: 320,
-            child: MobileScanner(
-              controller: camera,
-              onDetect: read,
-              overlayBuilder: (_, constraints) => Center(
-                child: IgnorePointer(
-                  child: Container(
-                    width: 212,
-                    height: 212,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white, width: 2),
-                      borderRadius: BorderRadius.circular(12),
+        const InlineNotice(
+          'Arahkan kamera ke QR siswa.',
+          icon: Icons.qr_code_scanner,
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) => ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: SizedBox(
+              height: math.min(constraints.maxWidth, 400),
+              child: MobileScanner(
+                controller: camera,
+                onDetect: read,
+                overlayBuilder: (_, preview) => Center(
+                  child: IgnorePointer(
+                    child: Container(
+                      width: preview.biggest.shortestSide * 0.64,
+                      height: preview.biggest.shortestSide * 0.64,
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.white, width: 2),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              errorBuilder: (_, error) => const Center(
-                child: Text(
-                  'Kamera tidak tersedia. Buka Pengaturan Android → Aplikasi → Absensi Siswa → Izin → Kamera, lalu buka kembali pemindai.',
+                errorBuilder: (_, error) => ColoredBox(
+                  color: textPrimary,
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.no_photography_outlined,
+                            color: Colors.white,
+                            size: 28,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Kamera tidak tersedia. Izinkan akses Kamera untuk Absensi Siswa di Pengaturan Android, lalu buka kembali pemindai.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -149,13 +192,17 @@ class _Gate extends State<Gate> with Task<Gate> {
                   () async {
                     await camera.toggleTorch();
                   },
+                  icon: state.torchState == TorchState.on
+                      ? Icons.flashlight_off_outlined
+                      : Icons.flashlight_on_outlined,
                 ),
         ),
       ] else if (ready)
-        Text(
+        InlineNotice(
           arrival
               ? 'Sesi masuk ditutup.'
               : 'Sesi pulang dimulai pukul ${minuteLabel(widget.s.info['current']['end'])}.',
+          tone: NoticeTone.warning,
         ),
       if (row != null)
         Semantics(
@@ -164,17 +211,17 @@ class _Gate extends State<Gate> with Task<Gate> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  result!['duplicate']
-                      ? Icons.info_outline
-                      : Icons.check_circle,
-                  color: brandColor,
+                InlineNotice(
+                  '$modeLabel ${result!['duplicate'] ? 'sudah tercatat' : 'berhasil'}',
+                  tone: result!['duplicate'] == true
+                      ? NoticeTone.info
+                      : NoticeTone.success,
                 ),
-                heading(
-                  '${arrival ? "Masuk" : "Pulang"} ${result!['duplicate'] ? "sudah tercatat" : "berhasil"} · ${row[mode]}',
-                ),
-                Text('${row['name']} · ${row['group']}'),
-                Text('NIS ${row["nis"]} · ${row["status"]}'),
+                const SizedBox(height: 12),
+                heading(row['name']),
+                Text('Kelas ${row['group']} · NIS ${row['nis']}'),
+                const SizedBox(height: 8),
+                Text('$modeLabel ${row[mode]} · ${row["status"]}'),
               ],
             ),
           ),
@@ -210,24 +257,30 @@ String percent(int n, int d) =>
 Widget stats(List<RowData> list, int active) {
   final count = totals(list), late = count['Terlambat']!;
   final present = count['Tepat waktu']! + late;
-  return Panel(
-    child: Column(
+  return Builder(
+    builder: (context) => Panel(
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Kehadiran · $active siswa aktif',
-          style: const TextStyle(color: Color(0xff52636a)),
-        ),
+        heading('Ringkasan kehadiran'),
         Text(
           percent(present, list.length),
-          style: const TextStyle(
-            fontSize: 32,
-            fontWeight: FontWeight.bold,
+          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+            fontWeight: FontWeight.w700,
             color: brandColor,
           ),
         ),
         Text('$present dari ${list.length} jadwal hadir'),
-        Text('Tingkat keterlambatan ${percent(late, present)}'),
+        if (list.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: present / list.length,
+            minHeight: 6,
+            semanticsLabel: 'Persentase kehadiran',
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text('$active siswa aktif · Terlambat ${percent(late, present)}'),
         const SizedBox(height: 16),
         const Divider(),
         const SizedBox(height: 12),
@@ -253,7 +306,10 @@ Widget stats(List<RowData> list, int active) {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        Text(e.key),
+                        Text(
+                          e.key == 'Menunggu' ? 'Belum tercatat' : e.key,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       ],
                     ),
                   ),
@@ -262,6 +318,7 @@ Widget stats(List<RowData> list, int active) {
           },
         ),
       ],
+      ),
     ),
   );
 }
@@ -269,25 +326,22 @@ Widget stats(List<RowData> list, int active) {
 Widget attendanceLine(RowData r, {VoidCallback? tap}) {
   final status = r['status'];
   final (icon, color) = switch (status) {
-    'Tepat waktu' => (Icons.check_circle_outline, const Color(0xff17623d)),
-    'Terlambat' => (Icons.schedule, const Color(0xff8a5100)),
-    'Alpa' => (Icons.cancel_outlined, const Color(0xffa52626)),
-    _ => (Icons.event_note_outlined, brandColor),
+    'Tepat waktu' => (Icons.check_circle_outline, const Color(0xff166534)),
+    'Terlambat' => (Icons.schedule, const Color(0xff92400e)),
+    'Alpa' => (Icons.cancel_outlined, const Color(0xffb91c1c)),
+    'Izin' => (Icons.event_note_outlined, const Color(0xff1d4ed8)),
+    'Sakit' => (Icons.medical_services_outlined, const Color(0xff1d4ed8)),
+    _ => (Icons.hourglass_empty, textSecondary),
   };
-  return Column(
-    children: [
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon, color: color),
-        title: Text(r['name']),
-        subtitle: Text(
-          '${r['group']} · ${r['nis']} · ${dateLabel(r['day'])}\n$status · ${zone(r['zone'])}\nMasuk ${r['arrival'] == '' ? '—' : r['arrival']}   Pulang ${r['departure'] == '' ? '—' : r['departure']}',
-        ),
-        onTap: tap,
-        trailing: tap == null ? null : const Icon(Icons.chevron_right),
-      ),
-      const Divider(),
-    ],
+  return line(
+    r['name'],
+    'Kelas ${r['group']} · NIS ${r['nis']} · ${dateLabel(r['day'])}\n'
+        '${status == 'Menunggu' ? 'Belum tercatat' : status} · ${zone(r['zone'])}\n'
+        'Masuk ${r['arrival'] == '' ? '—' : r['arrival']}  '
+        'Pulang ${r['departure'] == '' ? '—' : r['departure']}',
+    icon: icon,
+    accent: color,
+    tap: tap,
   );
 }
 
@@ -451,30 +505,38 @@ class _Report extends State<Report> with Task<Report> {
           heading(info['name']),
           Text(
             '${roles[s.role]} · ${dateLabel(day)} · ${zone(info['current']['zone'])}',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: textSecondary,
+            ),
           ),
-          if (!s.guardian)
-            Text(
+          if (!s.guardian && session.isNotEmpty)
+            InlineNotice(
               session['academic'] != true
-                  ? 'Tidak ada sesi hari ini'
+                  ? 'Tidak ada sesi pada tanggal ini'
                   : session['open'] == true
                   ? 'Masuk dibuka hingga ${minuteLabel(info['current']['close'])}'
                   : session['checkout'] == true
                   ? 'Sesi pulang dibuka'
                   : 'Sesi masuk ditutup',
+              icon: Icons.schedule,
             ),
           if (s.admin && info['remaining'] <= 3)
-            Text(
-              'Layanan tersisa ${info["remaining"]} hari. Buka Akun → Langganan untuk memperpanjang.',
+            InlineNotice(
+              info['remaining'] == 0
+                  ? 'Masa layanan berakhir. Buka Akun → Langganan untuk memperpanjang.'
+                  : 'Layanan tersisa ${info["remaining"]} hari. Perpanjang melalui Akun → Langganan.',
+              tone: NoticeTone.warning,
             ),
           if (s.admin && info['current']['year'] == '')
-            const Text(
+            const InlineNotice(
               'Buka Akun → Akademik untuk mengaktifkan tahun ajaran dan menambah kelas.',
+              icon: Icons.calendar_month_outlined,
             ),
           if (info['scan'] == true)
             primary('Pindai kartu', () async {
               await visit(context, Gate(s));
               if (mounted) await load();
-            }),
+            }, icon: Icons.qr_code_scanner),
         ],
         ...feedback,
         if (!dash && !s.officer)
@@ -503,6 +565,7 @@ class _Report extends State<Report> with Task<Report> {
                 await load();
               }
             },
+            icon: Icons.calendar_today_outlined,
           ),
         if (overview && widget.nis == null)
           select('Kelas', filters, group, (v) {
@@ -526,7 +589,8 @@ class _Report extends State<Report> with Task<Report> {
             status,
             (v) => setState(() => status = v),
           ),
-          if (overview && list.isNotEmpty) primary('Ekspor Excel', export),
+          if (overview && list.isNotEmpty)
+            primary('Ekspor Excel', export, icon: Icons.file_download_outlined),
           if (info['correct'] == true)
             const Text(
               'Pilih siswa untuk mencatat manual atau mengoreksi absensi.',
@@ -543,10 +607,11 @@ class _Report extends State<Report> with Task<Report> {
               tap: () => run(() => detail({...child, 'day': day})),
             ),
         if (list.isEmpty && !busy && (!dash || children.isEmpty))
-          Text(
+          InlineNotice(
             s.guardian
                 ? 'Belum ada jadwal atau anak terhubung pada periode ini.'
                 : 'Belum ada catatan yang sesuai.',
+            icon: Icons.event_busy_outlined,
           ),
         for (final r in list.take(limit))
           attendanceLine(

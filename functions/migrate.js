@@ -1,10 +1,12 @@
 import { initializeApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 import {
   audit,
   check,
   DAY,
+  date,
   id,
   initial,
   local,
@@ -16,13 +18,14 @@ import {
 // Do not infer past absences from the current roster.
 export async function migrate(db, school, year, now, apply = false) {
   const root = db.collection("schools").doc(id(school));
-  const s = (await root.get()).data();
+  const source = await root.get();
+  const s = source.data();
   check(
     s?.owner && /^20\d\d-20\d\d$/.test(year),
     "Periksa sekolah dan tahun ajaran.",
   );
   if (s.schedules) return { alreadyMigrated: true };
-  const [settings, classes, holidays, students, members, days] =
+  const [settings, classes, holidays, students, members, days, archive] =
     await Promise.all([
       db.doc(root.path + "/academic/settings").get(),
       root.collection("academicYears/" + year + "/classes").get(),
@@ -30,12 +33,29 @@ export async function migrate(db, school, year, now, apply = false) {
       root.collection("students").get(),
       root.collection("members").get(),
       root.collection("days").listDocuments(),
+      root.collection("pilotEntries").get(),
     ]);
   check(
     !settings.data()?.year || settings.data().year === year,
     "Tahun aktif berbeda.",
   );
-  const from = local(now, 7).day;
+  const previous = s.pilotMigration;
+  const enrollmentDates = new Set(
+    students.docs
+      .filter((d) => d.data().studentId)
+      .map((d) => d.data().history?.[0]?.from),
+  );
+  const from = date(
+    previous?.from ??
+      enrollmentDates.values().next().value ??
+      local(now, 7).day,
+  );
+  check(
+    (!previous || previous.year === year) &&
+      (enrollmentDates.size === 0 ||
+        (enrollmentDates.size === 1 && enrollmentDates.has(from))),
+    "Tanggal efektif atau tahun migrasi sebelumnya tidak cocok. Periksa checkpoint.",
+  );
   const config = validateSchedule({
     ...initial(s.minutes),
     year,
@@ -47,12 +67,18 @@ export async function migrate(db, school, year, now, apply = false) {
   );
   const guardians = new Map(),
     writes = [];
+  const studentIds = new Set(students.docs.map((d) => d.id));
   for (const d of members.docs) {
     const children = (await d.ref.collection("children").get()).docs.map(
       (x) => x.id,
     );
-    for (const n of children)
+    for (const n of children) {
+      check(
+        studentIds.has(n),
+        "Relasi wali merujuk ke siswa yang tidak ditemukan. Periksa data pilot.",
+      );
       guardians.set(n, [...(guardians.get(n) ?? []), d.id]);
+    }
     writes.push(
       [d.ref, { children }],
       [db.doc("users/" + d.id + "/schools/" + school), { name: s.name }],
@@ -96,50 +122,80 @@ export async function migrate(db, school, year, now, apply = false) {
         },
       ]);
   }
+  const archived = new Map(archive.docs.map((d) => [d.id, d]));
   let entries = 0;
   for (const day of days) {
     const docs = await day.collection("entries").get();
     for (const d of docs.docs) {
       const e = d.data();
-      if (e.rev) continue;
-      const at = e.at.toMillis(),
+      const archiveId = day.id + "_" + d.id;
+      const copy = archived.get(archiveId);
+      const original = e.rev ? copy?.data() : e;
+      check(
+        original?.at?.toMillis && original?.cut?.toMillis,
+        "Timestamp atau arsip absensi pilot tidak tersedia. Periksa checkpoint.",
+      );
+      const at = original.at.toMillis(),
         when = local(at, 7);
-      // Preserve the original Timestamp and cutoff on a separate, immutable document.
-      writes.push([
-        root.collection("pilotEntries").doc(day.id + "_" + d.id),
-        e,
-      ]);
-      writes.push([
-        d.ref,
-        {
-          name: e.name,
-          group: e.group,
-          nis: d.id,
-          year: when.day < from ? "Pilot" : year,
-          day: when.day,
-          zone: 7,
-          arrival: when.time,
-          departure: "",
-          actor: e.by,
-          at,
-          status: at < e.cut.toMillis() ? "Tepat waktu" : "Terlambat",
-          rev: 1,
-        },
-        false,
-      ]);
+      const projected = {
+        name: original.name,
+        group: original.group,
+        nis: d.id,
+        year: when.day < from ? "Pilot" : year,
+        day: when.day,
+        zone: 7,
+        arrival: when.time,
+        departure: "",
+        actor: original.by,
+        at,
+        status: at < original.cut.toMillis() ? "Tepat waktu" : "Terlambat",
+        rev: 1,
+      };
       entries++;
+      if (copy) archived.delete(archiveId);
+      if (e.rev) {
+        check(
+          isDeepStrictEqual(e, projected),
+          "Entri hasil migrasi berbeda dari arsip asli. Periksa checkpoint.",
+        );
+        continue;
+      }
+      check(
+        !copy || isDeepStrictEqual(copy.data(), original),
+        "Arsip absensi berbeda dari entri pilot. Periksa checkpoint.",
+      );
+      // Preserve the original Timestamp and cutoff on a separate, immutable document.
+      if (!copy)
+        writes.push([root.collection("pilotEntries").doc(archiveId), original]);
+      writes.push([d.ref, projected, false]);
     }
   }
+  check(
+    archived.size === 0,
+    "Arsip absensi tidak memiliki entri pilot. Periksa checkpoint.",
+  );
   if (apply) {
+    let updatedAt = source.updateTime;
+    let batches = previous?.batches ?? 0;
     for (let i = 0; i < writes.length; i += 300) {
       const batch = db.batch();
       for (const [ref, data, merge = true] of writes.slice(i, i + 300))
         batch.set(ref, data, { merge });
-      await batch.commit();
+      batch.update(
+        root,
+        { pilotMigration: { year, from, batches: ++batches } },
+        { lastUpdateTime: updatedAt },
+      );
+      updatedAt = (await batch.commit()).at(-1).writeTime;
     }
     await db.runTransaction(async (tx) => {
-      check(!(await tx.get(root)).data().schedules, "Sudah dimigrasi.");
+      const current = await tx.get(root);
+      check(
+        current.updateTime?.isEqual(updatedAt),
+        "Tenant berubah selama migrasi. Periksa checkpoint lalu ulangi.",
+      );
       tx.update(root, {
+        pilotMigration: FieldValue.delete(),
         schedules: [config],
         years: [year],
         rooms: [...rooms.values()],
