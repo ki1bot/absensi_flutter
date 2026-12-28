@@ -1,9 +1,0 @@
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // Only the trusted backend (Admin SDK) can read and mutate tenant data.
-    match /{document=**} {
-      allow read, write: if false;
-    }
-  }
-}
