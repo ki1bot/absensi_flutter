@@ -112,8 +112,19 @@ class _Home extends State<Home> with Task<Home> {
   }
 
   Widget account() => PageBody('Akun', [
-    heading(s.info['name']),
-    Text('${roles[s.role]} · ${auth.currentUser?.email ?? ""}'),
+    Panel(
+      padding: 16,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          heading(s.info['name']),
+          const SizedBox(height: 4),
+          Text(roles[s.role] ?? ''),
+          if (auth.currentUser?.email case final email?)
+            Text(email, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ),
+    ),
     ...feedback,
     if (s.admin) ...[
       line(
@@ -169,31 +180,36 @@ class _Home extends State<Home> with Task<Home> {
     final small =
         MediaQuery.sizeOf(context).width / items.length < 76 ||
         MediaQuery.textScalerOf(context).scale(12) > 15;
+    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       body: KeyedSubtree(key: ValueKey(label), child: body),
-      bottomNavigationBar: NavigationBar(
-        labelBehavior: small
-            ? NavigationDestinationLabelBehavior.onlyShowSelected
-            : NavigationDestinationLabelBehavior.alwaysShow,
-        height: 72,
-        backgroundColor: Colors.white,
-        indicatorColor: const Color(0xffccebe7),
-        selectedIndex: index,
-        onDestinationSelected: (i) async {
-          if (items[i] == 'Pindai') {
-            await visit(context, Gate(s));
-            return;
-          }
-          setState(() => index = i);
-        },
-        destinations: [
-          for (final name in items)
-            NavigationDestination(
-              icon: Icon(tabs[name]),
-              label: name,
-              tooltip: name,
-            ),
-        ],
+      bottomNavigationBar: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: scheme.outlineVariant)),
+        ),
+        child: NavigationBar(
+          labelBehavior: small
+              ? NavigationDestinationLabelBehavior.onlyShowSelected
+              : NavigationDestinationLabelBehavior.alwaysShow,
+          height: small ? 80 : 72,
+          selectedIndex: index,
+          onDestinationSelected: (i) async {
+            if (items[i] == 'Pindai') {
+              await visit(context, Gate(s));
+              return;
+            }
+            setState(() => index = i);
+          },
+          destinations: [
+            for (final name in items)
+              NavigationDestination(
+                icon: Icon(tabs[name]),
+                label: name,
+                tooltip: name,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -270,17 +286,42 @@ class _Management extends State<Management> with Task<Management> {
               (status == '' || e['plan'] == status),
         )
         .toList();
+    final emptyMessage = switch (op) {
+      'payments' => 'Belum ada riwayat pembayaran.',
+      'notifications' => 'Belum ada pemberitahuan kehadiran.',
+      'pending' => 'Tidak ada pengajuan yang menunggu verifikasi.',
+      'platform' when query.isNotEmpty || status.isNotEmpty =>
+        'Tidak ada sekolah yang sesuai dengan filter.',
+      'platform' => 'Belum ada sekolah terdaftar.',
+      _ when query.isNotEmpty => 'Tidak ada perubahan yang sesuai.',
+      _ => 'Belum ada perubahan tercatat.',
+    };
     return PageBody(
       title,
       [
         ...feedback,
         if (op == 'payments') ...[
-          heading('${s.info["plan"]} · ${s.info["remaining"]} hari tersisa'),
-          Text('Akhir layanan ${stamp(s.info["until"])} waktu perangkat'),
-          const Text(
-            'Standar · Rp25.000 per sekolah untuk 30 hari. Perpanjangan dihitung dari akhir masa aktif atau waktu persetujuan jika sudah berakhir.',
+          Panel(
+            padding: 16,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                heading(
+                  '${s.info["plan"]} · ${s.info["remaining"]} hari tersisa',
+                ),
+                const SizedBox(height: 4),
+                Text('Akhir layanan ${stamp(s.info["until"])} waktu perangkat'),
+                const SizedBox(height: 12),
+                const Text(
+                  'Standar · Rp25.000 per sekolah untuk 30 hari. Perpanjangan dihitung dari akhir masa aktif atau waktu persetujuan jika sudah berakhir.',
+                ),
+                if (instructions.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(instructions),
+                ],
+              ],
+            ),
           ),
-          Text(instructions),
           primary('Ajukan pembayaran', () async {
             final values = await ask(context, 'Konfirmasi transfer', [
               'Referensi pembayaran',
@@ -301,14 +342,24 @@ class _Management extends State<Management> with Task<Management> {
               '${n["mode"] == "arrival" ? "Masuk" : "Pulang"}${n['late'] ? ' terlambat' : ''} · ${n["nis"]}',
               '${dateLabel(n["day"])} · ${n["read"] ? "Dibaca" : "Belum dibaca"}',
               icon: n['read'] ? Icons.drafts_outlined : Icons.mail_outline,
+              accent: n['read'] ? textSecondary : brandColor,
               tap: () => run(() => open(n)),
             ),
         ] else if (op == 'platform' && widget.overview) ...[
-          heading('${items.length} sekolah terdaftar'),
-          for (final plan in plans)
-            line(
-              plan,
-              '${items.where((e) => e['plan'] == plan).length} sekolah',
+          if (items.isNotEmpty)
+            Panel(
+              padding: 16,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  heading('${items.length} sekolah terdaftar'),
+                  for (final plan in plans)
+                    line(
+                      plan,
+                      '${items.where((e) => e['plan'] == plan).length} sekolah',
+                    ),
+                ],
+              ),
             ),
           action(
             'Audit platform',
@@ -327,22 +378,31 @@ class _Management extends State<Management> with Task<Management> {
               title: Text(item['name']),
               subtitle: Text('${item["plan"]} · ${item["remaining"]} hari'),
               children: [
-                SelectableText(
-                  'ID ${item["id"]}\nAkhir layanan ${stamp(item["until"])}',
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SelectableText(
+                      'ID ${item["id"]}\nAkhir layanan ${stamp(item["until"])}',
+                    ),
+                    const SizedBox(height: 12),
+                    action(
+                      item['enabled'] ? 'Tangguhkan' : 'Aktifkan',
+                      () async {
+                        final v = await ask(context, 'Ubah akses sekolah', [
+                          'Alasan',
+                        ]);
+                        if (v != null) {
+                          await s.call('toggle', {
+                            'school': item['id'],
+                            'enabled': !item['enabled'],
+                            'reason': v.first,
+                          });
+                          await load();
+                        }
+                      },
+                    ),
+                  ],
                 ),
-                action(item['enabled'] ? 'Tangguhkan' : 'Aktifkan', () async {
-                  final v = await ask(context, 'Ubah akses sekolah', [
-                    'Alasan',
-                  ]);
-                  if (v != null) {
-                    await s.call('toggle', {
-                      'school': item['id'],
-                      'enabled': !item['enabled'],
-                      'reason': v.first,
-                    });
-                    await load();
-                  }
-                }),
               ],
             ),
         ] else if (op == 'pending') ...[
@@ -351,11 +411,18 @@ class _Management extends State<Management> with Task<Management> {
               title: Text(p['name']),
               subtitle: Text('Rp${p["amount"]} · ${stamp(p["at"])}'),
               children: [
-                SelectableText(
-                  'Referensi ${p["reference"]}\nID sekolah ${p["school"]}',
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SelectableText(
+                      'Referensi ${p["reference"]}\nID sekolah ${p["school"]}',
+                    ),
+                    const SizedBox(height: 12),
+                    primary('Verifikasi', () => decide(p, true)),
+                    const SizedBox(height: 8),
+                    action('Tolak', () => decide(p, false)),
+                  ],
                 ),
-                primary('Verifikasi', () => decide(p, true)),
-                action('Tolak', () => decide(p, false)),
               ],
             ),
         ] else ...[
@@ -374,7 +441,8 @@ class _Management extends State<Management> with Task<Management> {
               ],
             ),
         ],
-        if (!busy && data.isEmpty) const Text('Belum ada data.'),
+        if (!busy && message.isEmpty && data.isEmpty)
+          InlineNotice(emptyMessage),
       ],
       actions: [
         IconButton(

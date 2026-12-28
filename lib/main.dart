@@ -41,7 +41,10 @@ Future<void> main() async {
       shell(
         'error',
         const PageBody('Absensi Siswa', [
-          Text('Aplikasi tidak dapat dimulai. Periksa konfigurasi Android.'),
+          InlineNotice(
+            'Aplikasi tidak dapat dimulai. Periksa konfigurasi Android.',
+            tone: NoticeTone.error,
+          ),
         ]),
       ),
     );
@@ -79,33 +82,53 @@ class AbsensiApp extends StatelessWidget {
   );
 }
 
-const help = PageBody('Bantuan', [
-  Text(
-    'Paket sekolah',
-    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+final help = PageBody('Bantuan', [
+  Panel(
+    padding: 16,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        heading('Paket sekolah'),
+        const SizedBox(height: 8),
+        const Text(
+          'Uji coba 7 hari sejak aktivasi. Paket Standar Rp25.000 per sekolah untuk 30 hari, termasuk kartu QR, absensi, laporan Excel dan notifikasi wali. Perpanjangan melalui verifikasi pembayaran manual.',
+        ),
+      ],
+    ),
   ),
-  Text(
-    'Uji coba 7 hari sejak aktivasi. Paket Standar Rp25.000 per sekolah untuk 30 hari, termasuk kartu QR, absensi, laporan Excel dan notifikasi wali. Perpanjangan melalui verifikasi pembayaran manual.',
+  Panel(
+    padding: 16,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        heading('Akses akun'),
+        const SizedBox(height: 8),
+        const Text(
+          'Buka tautan aktivasi dari email di perangkat ini dalam 15 menit. Kode undangan sekolah berbeda dan berlaku 48 jam. Gunakan alamat email yang diundang dan terima undangan setelah masuk. Hubungi admin sekolah jika akses belum muncul.',
+        ),
+      ],
+    ),
   ),
-  Text(
-    'Akses akun',
-    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-  ),
-  Text(
-    'Buka tautan aktivasi dari email di perangkat ini dalam 15 menit. Kode undangan sekolah berbeda dan berlaku 48 jam. Gunakan alamat email yang diundang dan terima undangan setelah masuk. Hubungi admin sekolah jika akses belum muncul.',
-  ),
-  Text(
-    'Ketentuan dan privasi',
-    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-  ),
-  Text(
-    'Gunakan layanan hanya dengan kewenangan sekolah. Sekolah bertanggung jawab atas dasar pemrosesan data siswa. Identitas, relasi wali dan riwayat digunakan untuk absensi, pelaporan, pemberitahuan serta audit. Token perangkat digunakan untuk notifikasi. Kamera membaca kartu tanpa menyimpan rekaman.',
-  ),
-  Text(
-    'Jaga kerahasiaan kartu dan berkas unduhan. Laporkan kartu hilang kepada admin untuk dicabut. Jika jaringan terputus, periksa hasil di server sebelum mencatat ulang.',
-  ),
-  Text(
-    'Masa layanan berakhir tidak menghapus data secara otomatis. Retensi mengikuti persetujuan dengan sekolah. Sampaikan permintaan akses, koreksi atau penghapusan kepada admin sekolah untuk pemeriksaan dan tindak lanjut dengan pengelola layanan.',
+  Panel(
+    padding: 16,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        heading('Ketentuan dan privasi'),
+        const SizedBox(height: 8),
+        const Text(
+          'Gunakan layanan hanya dengan kewenangan sekolah. Sekolah bertanggung jawab atas dasar pemrosesan data siswa. Identitas, relasi wali dan riwayat digunakan untuk absensi, pelaporan, pemberitahuan serta audit. Token perangkat digunakan untuk notifikasi. Kamera membaca kartu tanpa menyimpan rekaman.',
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Jaga kerahasiaan kartu dan berkas unduhan. Laporkan kartu hilang kepada admin untuk dicabut. Jika jaringan terputus, periksa hasil di server sebelum mencatat ulang.',
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Masa layanan berakhir tidak menghapus data secara otomatis. Retensi mengikuti persetujuan dengan sekolah. Sampaikan permintaan akses, koreksi atau penghapusan kepada admin sekolah untuk pemeriksaan dan tindak lanjut dengan pengelola layanan.',
+        ),
+      ],
+    ),
   ),
 ]);
 
@@ -222,54 +245,77 @@ class _Registration extends State<Registration> with Task<Registration> {
         : 'Daftar akun',
     [
       if (!sent) ...[
-        if (founder) ...[
-          field('Nama sekolah', (v) => name = v.trim()),
-          field('Nama administrator', (v) => operatorName = v.trim()),
-          field(
-            'Jam masuk',
-            (v) => start = v.trim(),
-            initial: start,
-            hint: '07:00',
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (founder) ...[
+                field('Nama sekolah', (v) => name = v.trim()),
+                const SizedBox(height: 16),
+                field('Nama administrator', (v) => operatorName = v.trim()),
+                const SizedBox(height: 16),
+                field(
+                  'Jam masuk',
+                  (v) => start = v.trim(),
+                  initial: start,
+                  hint: '07:00',
+                ),
+                const SizedBox(height: 16),
+              ],
+              field(
+                'Email',
+                (v) => email = v.trim(),
+                initial: email,
+                type: TextInputType.emailAddress,
+              ),
+              if (founder) ...[
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: agreed,
+                  onChanged: (v) => setState(() => agreed = v!),
+                  title: const Text(
+                    'Saya mewakili sekolah dan menyetujui ketentuan layanan.',
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => visit(context, help),
+                    child: const Text('Baca ketentuan layanan'),
+                  ),
+                ),
+              ] else if (widget.purpose == 'register') ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Gunakan email yang diundang sekolah. Masukkan kode undangan setelah aktivasi.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              for (final widget in feedback)
+                Padding(padding: const EdgeInsets.only(top: 12), child: widget),
+              const SizedBox(height: 20),
+              primary('Kirim tautan email', request, icon: Icons.mail_outline),
+            ],
           ),
-        ],
-        field(
-          'Email',
-          (v) => email = v.trim(),
-          initial: email,
-          type: TextInputType.emailAddress,
         ),
-        if (founder) ...[
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: agreed,
-            onChanged: (v) => setState(() => agreed = v!),
-            title: const Text(
-              'Saya mewakili sekolah dan menyetujui ketentuan layanan.',
-            ),
-          ),
-          TextButton(
-            onPressed: () => visit(context, help),
-            child: const Text('Baca ketentuan layanan'),
-          ),
-        ] else if (widget.purpose == 'register')
-          const Text(
-            'Gunakan email yang diundang sekolah. Masukkan kode undangan setelah aktivasi.',
-          ),
-        ...feedback,
-        primary('Kirim tautan email', request, icon: Icons.mail_outline),
       ] else ...[
         const InlineNotice(
           'Periksa kotak masuk email.',
           icon: Icons.mark_email_unread_outlined,
           live: true,
         ),
-        Text(
-          'Buka tautan untuk $email di perangkat yang memasang aplikasi ini. Tautan berlaku 15 menit. Jika akun sudah terdaftar, gunakan pemulihan akun.',
+        Panel(
+          padding: 16,
+          child: Text(
+            'Buka tautan untuk $email di perangkat yang memasang aplikasi ini. Tautan berlaku 15 menit. Jika akun sudah terdaftar, gunakan pemulihan akun.',
+          ),
         ),
         ...feedback,
         action('Kirim ulang tautan', request),
       ],
     ],
+    maxWidth: 460,
   );
 }
 
@@ -408,8 +454,9 @@ class _Lobby extends State<Lobby> with Task<Lobby>, WidgetsBindingObserver {
     final s = school;
     if (auth.currentUser?.emailVerified != true) {
       return PageBody('Verifikasi akun', [
-        const Text(
+        const InlineNotice(
           'Gunakan Reset kata sandi untuk memverifikasi alamat email.',
+          tone: NoticeTone.warning,
         ),
         action('Keluar', logout),
       ]);
@@ -435,8 +482,9 @@ class _Lobby extends State<Lobby> with Task<Lobby>, WidgetsBindingObserver {
           tap: () => run(() => choose(item)),
         ),
       if (!busy && schools.isEmpty)
-        const Text(
+        const InlineNotice(
           'Belum ada sekolah yang dapat dibuka. Terima undangan dari admin atau periksa kembali akses Anda.',
+          icon: Icons.school_outlined,
         ),
       primary('Terima undangan', () async {
         final v = await ask(context, 'Undangan sekolah', ['Kode undangan']);

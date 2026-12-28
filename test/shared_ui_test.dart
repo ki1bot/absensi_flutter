@@ -9,6 +9,56 @@ import 'package:material_ui/material_ui.dart';
 import 'mobile_test.dart' show Fixture;
 
 void main() {
+  testWidgets('Judul dan aksi halaman tetap terlihat pada skala 200%', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: PageBody(
+          'Verifikasi pembayaran',
+          const [],
+          actions: [
+            IconButton(
+              tooltip: 'Muat ulang',
+              onPressed: () {},
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final title = tester.getRect(find.text('Verifikasi pembayaran'));
+    final action = find.byTooltip('Muat ulang');
+    expect(title.right, lessThanOrEqualTo(tester.getRect(action).left));
+    expect(action.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Daftar kosong menampilkan pesan sesuai fungsi halaman', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(),
+        home: Management(Fixture('super'), 'pending'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Tidak ada pengajuan yang menunggu verifikasi.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('Kontrol kata sandi menjaga nilai pada layar kecil', (
     tester,
   ) async {

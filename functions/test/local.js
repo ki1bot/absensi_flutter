@@ -135,8 +135,13 @@ createServer(async (req, res) => {
     );
     res.end(JSON.stringify(result));
   } catch (e) {
-    res.statusCode = e instanceof Problem ? e.status : 500;
+    const known = e instanceof Problem;
+    res.statusCode = known ? e.status : 500;
     console.error(e.message);
-    res.end(JSON.stringify({ error: e.message }));
+    res.end(
+      JSON.stringify({
+        error: known ? e.message : "Hasil belum terkonfirmasi. Coba lagi.",
+      }),
+    );
   }
 }).listen(5001, "127.0.0.1", () => console.log("Local API ready"));

@@ -105,6 +105,26 @@ ThemeData appTheme() {
       ),
     ),
     dialogTheme: DialogThemeData(backgroundColor: Colors.white, shape: control),
+    expansionTileTheme: ExpansionTileThemeData(
+      backgroundColor: scheme.surface,
+      collapsedBackgroundColor: scheme.surface,
+      textColor: scheme.onSurface,
+      collapsedTextColor: scheme.onSurface,
+      iconColor: scheme.primary,
+      collapsedIconColor: scheme.onSurfaceVariant,
+      tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      expandedAlignment: AlignmentDirectional.centerStart,
+      shape: control.copyWith(side: BorderSide(color: scheme.outlineVariant)),
+      collapsedShape: control.copyWith(
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: scheme.primary,
+      linearTrackColor: scheme.primaryContainer,
+    ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: scheme.onPrimaryContainer,
@@ -114,6 +134,8 @@ ThemeData appTheme() {
     ),
     navigationBarTheme: NavigationBarThemeData(
       elevation: 0,
+      backgroundColor: scheme.surface,
+      indicatorColor: scheme.primaryContainer,
       iconTheme: WidgetStateProperty.resolveWith(
         (states) => IconThemeData(
           size: 24,
@@ -159,16 +181,32 @@ class PageBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final largeText = MediaQuery.textScalerOf(context).scale(24) > 32;
+    final scaler = MediaQuery.textScalerOf(context);
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
+    final style = Theme.of(context).textTheme.headlineSmall;
+    final available =
+        MediaQuery.sizeOf(context).width -
+        (canPop ? 72 : 32) -
+        actions.length * 48;
+    final titleLayout = TextPainter(
+      text: TextSpan(text: title, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      maxLines: 2,
+    )..layout(maxWidth: math.max(0, available));
+    final toolbarHeight = math
+        .max(64.0, titleLayout.height + 24)
+        .ceilToDouble();
+    titleLayout.dispose();
     return Scaffold(
       appBar: AppBar(
         title: Text(
           title,
-          style: Theme.of(context).textTheme.headlineSmall,
+          style: style,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
-        toolbarHeight: largeText ? 116 : 72,
+        toolbarHeight: toolbarHeight,
         actions: actions,
         bottom: const PreferredSize(
           preferredSize: Size.fromHeight(1),
@@ -186,12 +224,7 @@ class PageBody extends StatelessWidget {
             );
             return ListView(
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: EdgeInsets.fromLTRB(
-                horizontal,
-                wide ? 28 : 20,
-                horizontal,
-                24,
-              ),
+              padding: EdgeInsets.fromLTRB(horizontal, 24, horizontal, 24),
               children: [
                 for (final child in children)
                   Padding(
@@ -214,14 +247,14 @@ class Panel extends StatelessWidget {
   final double padding;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.all(padding),
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surface,
-      border: Border.all(color: borderColor),
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.surface,
+    shape: RoundedRectangleBorder(
+      side: const BorderSide(color: borderColor),
       borderRadius: BorderRadius.circular(14),
     ),
-    child: child,
+    clipBehavior: Clip.antiAlias,
+    child: Padding(padding: EdgeInsets.all(padding), child: child),
   );
 }
 
@@ -559,7 +592,7 @@ Widget _labelled(String title, Widget child) => Builder(
         ExcludeSemantics(
           child: Text(title, style: Theme.of(context).textTheme.labelLarge),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Semantics(label: title, child: child),
       ],
     );

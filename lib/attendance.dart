@@ -592,8 +592,9 @@ class _Report extends State<Report> with Task<Report> {
           if (overview && list.isNotEmpty)
             primary('Ekspor Excel', export, icon: Icons.file_download_outlined),
           if (info['correct'] == true)
-            const Text(
+            Text(
               'Pilih siswa untuk mencatat manual atau mengoreksi absensi.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
         ],
         if (dash) heading(s.guardian ? 'Anak saya' : 'Aktivitas terbaru'),
@@ -668,44 +669,59 @@ class _Correct extends State<Correct> with Task<Correct> {
   @override
   Widget build(BuildContext context) => PageBody('Koreksi', [
     attendanceLine(r),
-    select(
-      'Catatan baru',
-      {
-        'Hadir': 'Hadir',
-        'Izin': 'Izin',
-        'Sakit': 'Sakit',
-        'Kosong': 'Batalkan catatan',
-        if (widget.s.admin) 'Pulang saja': 'Pulang tanpa masuk',
-      },
-      status,
-      (v) => setState(() => status = v),
+    Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          select(
+            'Catatan baru',
+            {
+              'Hadir': 'Hadir',
+              'Izin': 'Izin',
+              'Sakit': 'Sakit',
+              'Kosong': 'Batalkan catatan',
+              if (widget.s.admin) 'Pulang saja': 'Pulang tanpa masuk',
+            },
+            status,
+            (v) => setState(() => status = v),
+          ),
+          if (status == 'Hadir') ...[
+            const SizedBox(height: 16),
+            field('Masuk (HH:MM)', (v) => arrival = v, initial: arrival),
+          ],
+          if (['Hadir', 'Pulang saja'].contains(status)) ...[
+            const SizedBox(height: 16),
+            field('Pulang (HH:MM)', (v) => departure = v, initial: departure),
+          ],
+          const SizedBox(height: 16),
+          field('Alasan wajib', (v) => reason = v.trim()),
+          for (final widget in feedback)
+            Padding(padding: const EdgeInsets.only(top: 12), child: widget),
+          const SizedBox(height: 20),
+          primary('Simpan koreksi', () async {
+            if (reason.isEmpty) throw const Failure('Isi alasan perubahan.');
+            final patch = {
+              'day': r['day'],
+              'nis': r['nis'],
+              'rev': r['rev'],
+              'status': status,
+              'arrival': status == 'Hadir' ? minutes(arrival) : null,
+              'departure':
+                  ['Hadir', 'Pulang saja'].contains(status) &&
+                      departure.isNotEmpty
+                  ? minutes(departure)
+                  : null,
+              'reason': reason,
+            };
+            if (await ask(context, 'Simpan perubahan ke riwayat audit?', []) ==
+                null) {
+              return;
+            }
+            await widget.s.call('correct', patch);
+            if (context.mounted) Navigator.pop(context);
+          }),
+        ],
+      ),
     ),
-    if (status == 'Hadir')
-      field('Masuk (HH:MM)', (v) => arrival = v, initial: arrival),
-    if (['Hadir', 'Pulang saja'].contains(status))
-      field('Pulang (HH:MM)', (v) => departure = v, initial: departure),
-    field('Alasan wajib', (v) => reason = v.trim()),
-    ...feedback,
-    primary('Simpan koreksi', () async {
-      if (reason.isEmpty) throw const Failure('Isi alasan perubahan.');
-      final patch = {
-        'day': r['day'],
-        'nis': r['nis'],
-        'rev': r['rev'],
-        'status': status,
-        'arrival': status == 'Hadir' ? minutes(arrival) : null,
-        'departure':
-            ['Hadir', 'Pulang saja'].contains(status) && departure.isNotEmpty
-            ? minutes(departure)
-            : null,
-        'reason': reason,
-      };
-      if (await ask(context, 'Simpan perubahan ke riwayat audit?', []) ==
-          null) {
-        return;
-      }
-      await widget.s.call('correct', patch);
-      if (context.mounted) Navigator.pop(context);
-    }),
   ]);
 }

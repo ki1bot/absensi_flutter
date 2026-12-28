@@ -99,12 +99,22 @@ class _Students extends State<Students> with Task<Students> {
           ExpansionTile(
             title: const Text('Kartu QR sesuai filter'),
             children: [
-              action('Simpan PDF', () => save(false)),
-              action('Cetak kartu', () => save(true)),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  action('Simpan PDF', () => save(false)),
+                  const SizedBox(height: 8),
+                  action('Cetak kartu', () => save(true)),
+                ],
+              ),
             ],
           ),
         heading('${list.length} siswa'),
-        if (!busy && list.isEmpty) const Text('Tidak ada siswa yang sesuai.'),
+        if (!busy && list.isEmpty)
+          const InlineNotice(
+            'Tidak ada siswa yang sesuai.',
+            icon: Icons.search_off_outlined,
+          ),
         for (final p in list.take(limit))
           line(
             p['name'],
@@ -175,57 +185,87 @@ class _StudentForm extends State<StudentForm> with Task<StudentForm> {
           r['group'] as String: '${r["group"]} · ${r["name"]}',
     };
     return PageBody(p == null ? 'Tambah siswa' : 'Detail siswa', [
-      if (p == null)
-        field('NIS', (v) => nis = v.trim(), type: TextInputType.number)
-      else
-        heading('NIS $nis'),
-      field('Nama lengkap', (v) => name = v.trim(), initial: name),
-      field('NISN (opsional)', (v) => nisn = v.trim(), initial: nisn),
-      select(
-        'Jenis kelamin',
-        {'': 'Tidak diisi', 'L': 'Laki-laki', 'P': 'Perempuan'},
-        gender,
-        (v) => setState(() => gender = v),
-      ),
-      if (rooms.isEmpty)
-        const Text('Aktifkan tahun ajaran dan kelas di menu Akademik.')
-      else
-        select('Kelas · $year', rooms, group, (v) => setState(() => group = v)),
-      field('Email wali (opsional)', (v) => parent = v.trim(), initial: parent),
-      if (p != null)
-        SwitchListTile(
-          value: active,
-          onChanged: (v) => setState(() => active = v),
-          title: const Text('Siswa aktif'),
-        ),
-      ...feedback,
-      primary('Simpan siswa', () async {
-        if (!rooms.containsKey(group)) {
-          throw const Failure('Pilih kelas aktif.');
-        }
-        if (!active &&
-            p?['active'] == true &&
-            await ask(context, 'Arsipkan siswa dan cabut kartu?', []) == null) {
-          return;
-        }
-        await s.call(p == null ? 'import' : 'edit', {
-          'single': true,
-          'rev': p?['rev'],
-          'year': year,
-          'active': active,
-          'rows': [
-            {
-              'name': name,
-              'nis': nis,
-              'group': group,
-              'nisn': nisn,
-              'gender': gender,
-              'parent': parent,
-            },
+      Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (p == null)
+              field('NIS', (v) => nis = v.trim(), type: TextInputType.number)
+            else
+              heading('NIS $nis'),
+            const SizedBox(height: 16),
+            field('Nama lengkap', (v) => name = v.trim(), initial: name),
+            const SizedBox(height: 16),
+            field('NISN (opsional)', (v) => nisn = v.trim(), initial: nisn),
+            const SizedBox(height: 16),
+            select(
+              'Jenis kelamin',
+              {'': 'Tidak diisi', 'L': 'Laki-laki', 'P': 'Perempuan'},
+              gender,
+              (v) => setState(() => gender = v),
+            ),
+            const SizedBox(height: 16),
+            if (rooms.isEmpty)
+              const InlineNotice(
+                'Aktifkan tahun ajaran dan kelas di menu Akademik.',
+                tone: NoticeTone.warning,
+              )
+            else
+              select(
+                'Kelas · $year',
+                rooms,
+                group,
+                (v) => setState(() => group = v),
+              ),
+            const SizedBox(height: 16),
+            field(
+              'Email wali (opsional)',
+              (v) => parent = v.trim(),
+              initial: parent,
+            ),
+            if (p != null) ...[
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: active,
+                onChanged: (v) => setState(() => active = v),
+                title: const Text('Siswa aktif'),
+              ),
+            ],
+            for (final widget in feedback)
+              Padding(padding: const EdgeInsets.only(top: 12), child: widget),
+            const SizedBox(height: 20),
+            primary('Simpan siswa', () async {
+              if (!rooms.containsKey(group)) {
+                throw const Failure('Pilih kelas aktif.');
+              }
+              if (!active &&
+                  p?['active'] == true &&
+                  await ask(context, 'Arsipkan siswa dan cabut kartu?', []) ==
+                      null) {
+                return;
+              }
+              await s.call(p == null ? 'import' : 'edit', {
+                'single': true,
+                'rev': p?['rev'],
+                'year': year,
+                'active': active,
+                'rows': [
+                  {
+                    'name': name,
+                    'nis': nis,
+                    'group': group,
+                    'nisn': nisn,
+                    'gender': gender,
+                    'parent': parent,
+                  },
+                ],
+              });
+              if (context.mounted) Navigator.pop(context);
+            }),
           ],
-        });
-        if (context.mounted) Navigator.pop(context);
-      }),
+        ),
+      ),
       if (p != null) ...[
         action(
           'Riwayat absensi',
@@ -235,30 +275,40 @@ class _StudentForm extends State<StudentForm> with Task<StudentForm> {
           'Wali dan undangan',
           () => visit(context, Members(s, student: p)),
         ),
-        if (p!['active']) ...[
-          heading('Kartu QR'),
-          if (p!['token'] != null) ...[
-            Center(
-              child: QrImageView(
-                data: p!['token'],
-                size: 208,
-                backgroundColor: Colors.white,
-                semanticsLabel: 'Kartu siswa $nis',
-              ),
+        if (p!['active'])
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                heading('Kartu QR'),
+                const SizedBox(height: 12),
+                if (p!['token'] != null) ...[
+                  Center(
+                    child: QrImageView(
+                      data: p!['token'],
+                      size: 208,
+                      backgroundColor: Colors.white,
+                      semanticsLabel: 'Kartu siswa $nis',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  action('Simpan PDF kartu', () async {
+                    final current = (await s.students()).firstWhere(
+                      (e) => e['nis'] == nis,
+                    );
+                    if (current['token'] != p!['token']) {
+                      throw const Failure('Kartu berubah. Muat ulang siswa.');
+                    }
+                    await saveCards([current], 'Kartu.pdf');
+                  }),
+                  const SizedBox(height: 8),
+                  action('Cabut kartu', () => card('revoke')),
+                  const SizedBox(height: 8),
+                ],
+                action('Terbitkan QR baru', () => card('replace')),
+              ],
             ),
-            action('Simpan PDF kartu', () async {
-              final current = (await s.students()).firstWhere(
-                (e) => e['nis'] == nis,
-              );
-              if (current['token'] != p!['token']) {
-                throw const Failure('Kartu berubah. Muat ulang siswa.');
-              }
-              await saveCards([current], 'Kartu.pdf');
-            }),
-            action('Cabut kartu', () => card('revoke')),
-          ],
-          action('Terbitkan QR baru', () => card('replace')),
-        ],
+          ),
       ],
     ]);
   }
@@ -369,11 +419,12 @@ class _ImportPage extends State<ImportPage> with Task<ImportPage> {
       primary('Pilih berkas Excel', pick),
       ...feedback,
       if (done > 0 && summary.isEmpty)
-        Text(
+        InlineNotice(
           '$done baris dikonfirmasi. Jika terputus, ulangi berkas yang sama.',
+          live: true,
         ),
       if (summary.isNotEmpty)
-        Text(summary)
+        InlineNotice(summary, tone: NoticeTone.success, live: true)
       else if (previewRows.isNotEmpty) ...[
         heading(
           '${previewRows.length - invalid.length} valid · ${invalid.length} bermasalah',

@@ -107,9 +107,23 @@ class _ActivateAccountState extends State<ActivateAccount>
       'Tetapkan kata sandi untuk akun yang menerima tautan ini. '
       'Setelah disimpan, Anda akan masuk ke akun tersebut.',
     ),
-    field('Kata sandi baru', (value) => password = value, secret: true),
-    field('Ulangi kata sandi', (value) => confirmation = value, secret: true),
-    ...feedback,
-    primary('Simpan dan masuk', finish),
+    Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          field('Kata sandi baru', (value) => password = value, secret: true),
+          const SizedBox(height: 16),
+          field(
+            'Ulangi kata sandi',
+            (value) => confirmation = value,
+            secret: true,
+          ),
+          for (final widget in feedback)
+            Padding(padding: const EdgeInsets.only(top: 12), child: widget),
+          const SizedBox(height: 20),
+          primary('Simpan dan masuk', finish),
+        ],
+      ),
+    ),
   ], maxWidth: 460);
 }
